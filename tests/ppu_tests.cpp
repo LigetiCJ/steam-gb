@@ -275,6 +275,29 @@ void test_window_and_sprite_rendering(steamgb::MemoryBus& bus) {
           "sprite does not cover the pixel immediately beyond its right edge");
 }
 
+void test_obj_mode3_penalties(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge);
+    bus.write8(0xFF40, 0);
+    bus.write8(0xFE00, 16);
+    bus.write8(0xFE01, 8);
+    bus.write8(0xFE04, 16);
+    bus.write8(0xFE05, 10);
+    bus.write8(0xFF40, 0x93); // LCD, objects, unsigned tiles, BG.
+
+    bus.tick(77);
+    check((bus.read8(0xFF41) & 3U) == 0U,
+          "OBJ mode-3 schedule remains in startup mode before dot 80");
+    bus.tick(1);
+    check((bus.read8(0xFF41) & 3U) == 3U,
+          "OBJ penalty begins after OAM search");
+    bus.tick(188);
+    check((bus.read8(0xFF41) & 3U) == 3U,
+          "same-tile OBJ fetches pay one wait plus each fetch cost");
+    bus.tick(1);
+    check((bus.read8(0xFF41) & 3U) == 0U,
+          "two same-tile objects add 17 dots to mode 3");
+}
+
 void test_apu_bus(steamgb::MemoryBus& bus) {
     check(bus.read8(0xFF26) == 0xF1,
           "fresh bus exposes the documented post-boot NR52 channel state");
@@ -333,6 +356,7 @@ int main() {
     test_stat_and_vblank(bus);
     test_rendering(bus);
     test_window_and_sprite_rendering(bus);
+    test_obj_mode3_penalties(cartridge);
     test_dma(bus);
     return failures == 0 ? 0 : 1;
 }

@@ -10,7 +10,8 @@ namespace steamgb {
 /// it does not model analog filtering, DAC quirks, or sub-cycle register timing.
 /// PCM is sampled from the current digital channel levels using a rational
 /// phase accumulator (no band-limited interpolation), so high frequencies may
-/// alias. Active-channel wave RAM accesses are locked rather than cycle-accurate.
+/// alias. DIV-APU phase and active wave RAM behavior are modeled at T-cycle
+/// granularity; exact CPU/APU sub-cycle collisions are not represented.
 class Apu final {
 public:
     static constexpr std::uint32_t kClockRate = 4'194'304;
@@ -97,6 +98,10 @@ private:
     void trigger_pulse(Pulse& pulse, bool with_sweep) noexcept;
     void trigger_wave() noexcept;
     void trigger_noise() noexcept;
+    [[nodiscard]] bool next_frame_step_clocks_length() const noexcept;
+    void apply_length_enable(bool was_enabled, bool new_enabled,
+                             bool& is_enabled, bool& channel_enabled,
+                             std::uint16_t& length) noexcept;
     void clock_frame_sequencer() noexcept;
     void clock_length_counters() noexcept;
     void clock_envelopes() noexcept;

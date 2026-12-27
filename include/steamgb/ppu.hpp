@@ -7,9 +7,9 @@
 
 namespace steamgb {
 
-/// First-pass DMG PPU. Models the LCD-enable startup phase and fine-SCX mode-3
-/// penalty, but uses scanline rendering rather than a pixel FIFO; mid-line
-/// register effects and window/object timing penalties are not modeled. Also
+/// First-pass DMG PPU. Models the LCD-enable startup phase, fine-SCX scrolling,
+/// and OBJ fetch penalties, but uses scanline rendering rather than a pixel
+/// FIFO; mid-line register effects and window timing penalties are not modeled. Also
 /// omits STAT-write/OAM-corruption quirks and line-153's LY reset. Starts at
 /// the documented DMG post-boot handoff state. The CPU bus advances this unit
 /// in four-T-cycle chunks, so CPU accesses on a PPU transition cannot be
@@ -79,6 +79,7 @@ private:
 
     [[nodiscard]] std::uint8_t stat_value() const noexcept;
     [[nodiscard]] std::uint8_t update_stat_line() noexcept;
+    [[nodiscard]] std::uint16_t mode3_penalty() const noexcept;
     void set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept;
     void render_scanline() noexcept;
     void clear_frame(Frame& frame) noexcept;

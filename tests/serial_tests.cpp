@@ -1,0 +1,108 @@
+#include "steamgb/memory_bus.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        ++failures;
+    }
+}
+
+std::filesystem::path make_rom() {
+    auto path = std::filesystem::temp_directory_path() / "steamgb-serial-test.gb";
+    std::vector<std::uint8_t> rom(0x8000U, 0);
+    rom[0x147] = 0x00;
+    rom[0x148] = 0x00;
+    rom[0x149] = 0x00;
+    std::uint8_t checksum = 0;
+    for (std::size_t address = 0x134; address <= 0x14C; ++address) {
+        checksum = static_cast<std::uint8_t>(checksum - rom[address] - 1U);
+    }
+    rom[0x14D] = checksum;
+    std::ofstream output(path, std::ios::binary);
+    output.write(
+        reinterpret_cast<const char*>(rom.data()),
+        static_cast<std::streamsize>(rom.size())
+    );
+    return path;
+}
+
+void test_defaults_and_register_masks(steamgb::MemoryBus& bus) {
+    check(bus.read8(0xFF01) == 0x00, "SB starts at its post-boot value");
+    check(bus.read8(0xFF02) == 0x7E, "SC preserves its post-boot snapshot");
+    bus.write8(0xFF02, 0x00);
+    check(bus.read8(0xFF02) == 0x7E, "unused SC bits read as ones");
+    bus.write8(0xFF02, 0xFF);
+    check(bus.read8(0xFF02) == 0xFF, "SC retains only start and clock-select bits");
+    bus.write8(0xFF02, 0x7C);
+    check(bus.read8(0xFF02) == 0x7E, "SC writes clear the start and clock-select bits");
+}
+
+void test_internal_clock_transfer(steamgb::MemoryBus& bus) {
+    bus.write8(0xFF0F, 0);
+    bus.write8(0xFF01, 0xA5);
+    bus.write8(0xFF02, 0x81); // Start with the DMG internal clock.
+    check(bus.read8(0xFF02) == 0xFF, "SC start bit reads set during a transfer");
+
+    bus.tick(4095);
+    check(bus.read8(0xFF02) == 0xFF, "transfer waits for all 4096 T-cycles");
+    check((bus.read8(0xFF0F) & 0x08U) == 0, "serial interrupt waits for completion");
+
+    bus.tick(1);
+    check(bus.read8(0xFF01) == 0xFF, "disconnected serial input shifts in ones");
+    check(bus.read8(0xFF02) == 0x7F, "SC start bit clears on completion");
+    check((bus.read8(0xFF0F) & 0x08U) != 0, "completion requests serial interrupt");
+    const auto output = bus.take_serial_output();
+    check(output == std::vector<std::uint8_t>{0xA5}, "completed transmitted byte is drainable");
+    check(bus.take_serial_output().empty(), "draining serial output empties its queue");
+}
+
+void test_external_clock_waits(steamgb::MemoryBus& bus) {
+    bus.write8(0xFF0F, 0);
+    bus.write8(0xFF01, 0x3C);
+    bus.write8(0xFF02, 0x80); // Start with external clock selected.
+    bus.tick(8192);
+    check(bus.read8(0xFF02) == 0xFE, "external-clock transfer remains active during ticks");
+    check(bus.read8(0xFF01) == 0x3C, "external-clock SB does not shift by itself");
+    check((bus.read8(0xFF0F) & 0x08U) == 0, "pending external transfer does not interrupt");
+    check(bus.take_serial_output().empty(), "pending external transfer produces no output");
+
+    for (int bit = 0; bit < 7; ++bit) {
+        check(!bus.clock_serial_external(), "first seven external edges do not complete");
+    }
+    check(bus.clock_serial_external(), "eighth explicit external edge completes transfer");
+    check(bus.read8(0xFF01) == 0xFF, "external clock shifts supplied high input bits");
+    check((bus.read8(0xFF0F) & 0x08U) != 0, "external completion requests serial interrupt");
+    check(bus.take_serial_output() == std::vector<std::uint8_t>{0x3C},
+          "external completion records transmitted byte");
+}
+
+} // namespace
+
+int main() {
+    const auto path = make_rom();
+    steamgb::Cartridge cartridge;
+    std::string error;
+    if (!steamgb::Cartridge::load(path, cartridge, error)) {
+        std::cerr << "Could not load test cartridge: " << error << '\n';
+        std::filesystem::remove(path);
+        return 1;
+    }
+    std::filesystem::remove(path);
+
+    steamgb::MemoryBus bus(cartridge);
+    test_defaults_and_register_masks(bus);
+    test_internal_clock_transfer(bus);
+    test_external_clock_waits(bus);
+    return failures == 0 ? 0 : 1;
+}

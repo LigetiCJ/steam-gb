@@ -66,12 +66,135 @@ void test_trigger_length_and_envelope_status() {
 
     steamgb::Apu length_limited;
     power_on(length_limited);
+    length_limited.tick(16'384);
     length_limited.write(0xFF11, 0x3F);
     length_limited.write(0xFF12, 0xF0);
     length_limited.write(0xFF14, 0xC0);
-    length_limited.tick(16'384);
+    length_limited.tick(8'192);
     check((length_limited.read(0xFF26) & 1U) == 0,
           "enabled one-step length counter disables the pulse channel");
+}
+
+void test_length_enable_extra_clock() {
+    steamgb::Apu first_half;
+    power_on(first_half);
+    first_half.tick(8'192); // next step does not clock length
+    first_half.write(0xFF11, 0x3E); // length = 2
+    first_half.write(0xFF12, 0xF0);
+    first_half.write(0xFF14, 0x80); // trigger with length disabled
+    first_half.write(0xFF14, 0x40); // enable during a non-length step
+    first_half.tick(16'384);
+    check((first_half.read(0xFF26) & 1U) == 0,
+          "enabling length in a non-length half-period immediately decrements");
+
+    steamgb::Apu second_half;
+    power_on(second_half);
+    second_half.tick(16'384); // next sequencer step clocks length
+    second_half.write(0xFF11, 0x3E); // length = 2
+    second_half.write(0xFF12, 0xF0);
+    second_half.write(0xFF14, 0x80);
+    second_half.write(0xFF14, 0x40);
+    second_half.tick(8'192);
+    check((second_half.read(0xFF26) & 1U) != 0,
+          "enabling length before a length step does not add a decrement");
+    second_half.tick(8'192);
+    check((second_half.read(0xFF26) & 1U) != 0,
+          "length remains active across the intervening non-length step");
+    second_half.tick(8'192);
+    check((second_half.read(0xFF26) & 1U) == 0,
+          "the following length step decrements the counter normally");
+}
+
+void test_frame_sequencer_phase_after_power_on() {
+    steamgb::Apu apu;
+    power_on(apu);
+    apu.tick(8'192);
+    apu.write(0xFF26, 0x00);
+    apu.tick(8'192); // the DIV-APU phase keeps advancing while powered off
+    power_on(apu);
+
+    apu.write(0xFF10, 0x11); // pace 1, shift 1
+    apu.write(0xFF12, 0x08);
+    apu.write(0xFF13, 0xE8); // frequency 1000
+    apu.write(0xFF14, 0x83);
+    apu.tick(8'192);
+    check((apu.read(0xFF26) & 1U) != 0,
+          "the first post-power-on sequencer step does not sweep");
+    apu.tick(8'192);
+    check((apu.read(0xFF26) & 1U) != 0,
+          "the second post-power-on sequencer step does not sweep");
+    apu.tick(8'192);
+    check((apu.read(0xFF26) & 1U) == 0,
+          "power-on begins with frame-sequencer step zero");
+}
+
+void test_length_state_while_powered_off() {
+    steamgb::Apu apu;
+    power_on(apu);
+    apu.write(0xFF20, 0x3E); // noise length = 2
+    apu.write(0xFF26, 0x00);
+    apu.write(0xFF20, 0x3F); // NR41 is writable while off; length = 1
+    apu.tick(16'384);
+    power_on(apu);
+    apu.write(0xFF21, 0x08); // DAC enabled, silent
+    apu.write(0xFF23, 0x80); // trigger, length disabled
+    apu.write(0xFF23, 0x40); // extra clock expires the preserved NR41 length
+    apu.tick(8'192);
+    check((apu.read(0xFF26) & 0x08U) == 0,
+          "NR41 writes and length state survive power-off without off-state clocks");
+
+    steamgb::Apu pulse;
+    power_on(pulse);
+    pulse.write(0xFF11, 0x3E); // length = 2
+    pulse.write(0xFF12, 0x08);
+    pulse.write(0xFF14, 0x80);
+    pulse.write(0xFF26, 0x00);
+    pulse.tick(16'384);
+    power_on(pulse);
+    pulse.write(0xFF12, 0x08);
+    pulse.write(0xFF14, 0x80);
+    pulse.write(0xFF14, 0x40);
+    pulse.tick(16'384);
+    check((pulse.read(0xFF26) & 1U) != 0,
+          "pulse length survives power-off and has not yet expired");
+    pulse.tick(8'192);
+    check((pulse.read(0xFF26) & 1U) == 0,
+          "preserved pulse length expires after its remaining length clocks");
+}
+
+void test_active_wave_ram_access_and_corruption() {
+    steamgb::Apu apu;
+    power_on(apu);
+    for (std::uint16_t i = 0; i < 16; ++i) {
+        apu.write(static_cast<std::uint16_t>(0xFF30U + i),
+                  static_cast<std::uint8_t>(0x80U + i));
+    }
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1D, 0xFE); // wave timer period = 4 T-cycles
+    apu.write(0xFF1E, 0x87);
+    apu.tick(2);
+    check(apu.read(0xFF3F) == 0x80,
+          "active wave RAM read uses the fetched byte during its access window");
+    apu.tick(1);
+    check(apu.read(0xFF3F) == 0xFF,
+          "active wave RAM is inaccessible outside the sample-fetch window");
+
+    apu.tick(3);
+    apu.write(0xFF3F, 0xA5); // aliases the byte being fetched, not FF3F
+    apu.write(0xFF1A, 0x00);
+    check(apu.read(0xFF31) == 0xA5,
+          "active wave RAM writes target the channel's current byte");
+    check(apu.read(0xFF3F) == 0x8F,
+          "active wave RAM writes do not target the CPU-requested address");
+
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1E, 0x87);
+    apu.tick(64 + 2); // next fetch is byte 8
+    apu.write(0xFF1E, 0x87); // DMG retrigger corruption copies bytes 8-11
+    apu.write(0xFF1A, 0x00);
+    check(apu.read(0xFF30) == 0x88 && apu.read(0xFF31) == 0x89 &&
+              apu.read(0xFF32) == 0x8A && apu.read(0xFF33) == 0x8B,
+          "active wave retrigger copies its aligned four-byte block to wave RAM start");
 }
 
 void test_pulse_sweep() {
@@ -83,7 +206,7 @@ void test_pulse_sweep() {
     apu.write(0xFF14, 0x83);
     apu.tick(24'576); // three frame-sequencer ticks, including sweep step 2
     check((apu.read(0xFF26) & 1U) != 0, "non-overflowing sweep keeps channel active");
-    apu.tick(24'576);
+    apu.tick(32'768);
     check((apu.read(0xFF26) & 1U) == 0,
           "later sweep overflow disables channel 1");
 }
@@ -126,6 +249,10 @@ void test_deterministic_samples_and_power_off() {
 int main() {
     test_registers_and_wave_ram();
     test_trigger_length_and_envelope_status();
+    test_length_enable_extra_clock();
+    test_frame_sequencer_phase_after_power_on();
+    test_length_state_while_powered_off();
+    test_active_wave_ram_access_and_corruption();
     test_pulse_sweep();
     test_deterministic_samples_and_power_off();
     return failures == 0 ? 0 : 1;

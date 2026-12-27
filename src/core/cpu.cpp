@@ -351,6 +351,7 @@ std::uint32_t Cpu::step(CpuBus& bus) {
         case 3:
             if (y == 0U) { // JP a16
                 registers_.pc = fetch16(bus);
+                cycle(bus);
             } else if (y == 1U) { // PREFIX CB
                 execute_cb(bus, fetch8(bus));
             } else if (y == 6U) { // DI

@@ -18,6 +18,7 @@ add_library(steamgb_core
     src/core/cpu.cpp
     src/core/memory_bus.cpp
     src/core/ppu.cpp
+    src/core/serial.cpp
     src/services/achievement_profile.cpp
 )
 
@@ -50,6 +51,10 @@ if(STEAMGB_BUILD_ROM_TEST_RUNNER)
     add_executable(steamgb-render-rom-frame tools/render_rom_frame.cpp)
     target_link_libraries(steamgb-render-rom-frame PRIVATE steamgb_core)
     target_compile_features(steamgb-render-rom-frame PRIVATE cxx_std_20)
+
+    add_executable(steamgb-serial-rom-runner tools/serial_rom_runner.cpp)
+    target_link_libraries(steamgb-serial-rom-runner PRIVATE steamgb_core)
+    target_compile_features(steamgb-serial-rom-runner PRIVATE cxx_std_20)
 endif()
 
 if(STEAMGB_BUILD_TESTS)
@@ -67,12 +72,26 @@ if(STEAMGB_BUILD_TESTS)
     target_compile_features(steamgb_memory_bus_tests PRIVATE cxx_std_20)
     add_test(NAME steamgb_memory_bus_tests COMMAND steamgb_memory_bus_tests)
 
+    add_executable(steamgb_timer_reload_tests
+        tests/timer_reload_tests.cpp
+    )
+    target_link_libraries(steamgb_timer_reload_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_timer_reload_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_timer_reload_tests COMMAND steamgb_timer_reload_tests)
+
     add_executable(steamgb_oam_dma_arbitration_tests
         tests/oam_dma_arbitration_tests.cpp
     )
     target_link_libraries(steamgb_oam_dma_arbitration_tests PRIVATE steamgb_core)
     target_compile_features(steamgb_oam_dma_arbitration_tests PRIVATE cxx_std_20)
     add_test(NAME steamgb_oam_dma_arbitration_tests COMMAND steamgb_oam_dma_arbitration_tests)
+
+    add_executable(steamgb_serial_tests
+        tests/serial_tests.cpp
+    )
+    target_link_libraries(steamgb_serial_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_serial_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_serial_tests COMMAND steamgb_serial_tests)
 
     add_executable(steamgb_achievement_profile_tests
         tests/achievement_profile_tests.cpp
@@ -94,6 +113,13 @@ if(STEAMGB_BUILD_TESTS)
     target_link_libraries(steamgb_cpu_conformance_tests PRIVATE steamgb_core)
     target_compile_features(steamgb_cpu_conformance_tests PRIVATE cxx_std_20)
     add_test(NAME steamgb_cpu_conformance_tests COMMAND steamgb_cpu_conformance_tests)
+
+    add_executable(steamgb_blargg_timing_tests
+        tests/blargg_timing_regression_tests.cpp
+    )
+    target_link_libraries(steamgb_blargg_timing_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_blargg_timing_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_blargg_timing_tests COMMAND steamgb_blargg_timing_tests)
 
     add_executable(steamgb_mapper_regression_tests
         tests/mapper_regression_tests.cpp

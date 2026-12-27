@@ -4,6 +4,7 @@
 #include "steamgb/cartridge.hpp"
 #include "steamgb/cpu.hpp"
 #include "steamgb/ppu.hpp"
+#include "steamgb/serial.hpp"
 
 #include <array>
 #include <cstdint>
@@ -15,8 +16,8 @@ namespace steamgb {
 /// A DMG memory map implementing the CPU's CpuBus interface.
 ///
 /// The bus does not own its cartridge; it must outlive this object. It
-/// integrates the first-pass DMG PPU/APU and basic OAM DMA. Serial and
-/// CGB-specific behavior are not modeled; unimplemented I/O reads as 0xFF.
+/// integrates the first-pass DMG PPU/APU/serial port and basic OAM DMA.
+/// CGB fast serial and network link behavior are not modeled.
 class MemoryBus final : public CpuBus {
 public:
     enum class Interrupt : std::uint8_t {
@@ -46,6 +47,11 @@ public:
     [[nodiscard]] std::span<const std::uint8_t> frame_rgba() const noexcept;
     [[nodiscard]] bool consume_frame_ready() noexcept;
     [[nodiscard]] std::vector<Apu::StereoSample> take_audio_samples();
+    [[nodiscard]] std::vector<std::uint8_t> take_serial_output();
+
+    /// Clock one bit of a pending external-clock serial transfer.
+    /// Returns true when this edge completes the transfer.
+    [[nodiscard]] bool clock_serial_external(bool incoming_bit = true);
 
     /// Set or clear an input button. JOYP reports pressed buttons as zero.
     void set_joypad_button(JoypadButton button, bool pressed) noexcept;
@@ -57,6 +63,7 @@ private:
     Cartridge& cartridge_;
     Ppu ppu_{};
     Apu apu_{};
+    SerialPort serial_{};
     std::array<std::uint8_t, 0x2000> wram_{};
     std::array<std::uint8_t, 0x80> io_{};
     std::array<std::uint8_t, 0x7F> hram_{};
@@ -69,6 +76,8 @@ private:
     std::uint8_t timer_modulo_{};
     std::uint8_t timer_control_{};
     std::uint8_t timer_reload_delay_{};
+    std::uint8_t timer_tima_write_window_{};
+    bool timer_reload_cycle_{};
     std::uint16_t dma_source_{};
     std::uint16_t dma_pending_source_{};
     std::uint16_t dma_cycles_{};

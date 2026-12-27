@@ -83,6 +83,9 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
     if (address == kTacAddress) {
         return read_timer_control();
     }
+    if (address == 0xFF01U || address == 0xFF02U) {
+        return serial_.read(address);
+    }
     if (address == kIfAddress) {
         return static_cast<std::uint8_t>(0xE0U | interrupt_flags_);
     }
@@ -149,18 +152,40 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         return;
     }
     if (address == kTimaAddress) {
+        // Delay 4 is the overflow cycle A. A write there cancels the pending
+        // transfer and interrupt. The following reload cycle B is locked,
+        // including the boundary immediately after the transfer ticked.
+        if (timer_reload_cycle_ ||
+            (timer_reload_delay_ != 0 && timer_reload_delay_ != 4)) {
+            return;
+        }
+        if (timer_reload_delay_ == 4) {
+            timer_reload_delay_ = 0;
+        }
+        const bool overflow_was_imminent = timer_counter_ == 0xFFU;
         timer_counter_ = value;
-        timer_reload_delay_ = 0;
+        timer_tima_write_window_ =
+            overflow_was_imminent ? 4 : 0;
         return;
     }
     if (address == kTmaAddress) {
         timer_modulo_ = value;
+        // In cycle B, TMA drives both its register and TIMA's load path. A
+        // write in cycle A only changes the value pending for the load.
+        if (timer_reload_cycle_ ||
+            (timer_reload_delay_ != 0 && timer_reload_delay_ != 4)) {
+            timer_counter_ = value;
+        }
         return;
     }
     if (address == kTacAddress) {
         const bool previous_input = timer_input();
         timer_control_ = value & 0x07U;
         update_timer_input(previous_input);
+        return;
+    }
+    if (address == 0xFF01U || address == 0xFF02U) {
+        serial_.write(address, value);
         return;
     }
     if (address == kIfAddress) {
@@ -204,8 +229,14 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
 }
 
 void MemoryBus::tick(std::uint32_t t_cycles) {
+    // CPU bus writes precede their four-T-cycle advance. Keep the reload-cycle
+    // indication available to the next bus operation, then expire it here.
+    timer_reload_cycle_ = false;
     cartridge_.tick(t_cycles);
     apu_.tick(t_cycles);
+    if (serial_.tick(t_cycles)) {
+        request_interrupt(Interrupt::serial);
+    }
     const auto ppu_requests = ppu_.tick(t_cycles);
     if ((ppu_requests & kVblankInterruptMask) != 0) {
         request_interrupt(Interrupt::vblank);
@@ -219,12 +250,16 @@ void MemoryBus::tick(std::uint32_t t_cycles) {
             if (timer_reload_delay_ == 0) {
                 timer_counter_ = timer_modulo_;
                 request_interrupt(Interrupt::timer);
+                timer_reload_cycle_ = true;
             }
         }
 
         const bool previous_input = timer_input();
         ++divider_counter_;
         update_timer_input(previous_input);
+        if (timer_tima_write_window_ != 0) {
+            --timer_tima_write_window_;
+        }
         tick_oam_dma();
     }
 }
@@ -239,6 +274,18 @@ bool MemoryBus::consume_frame_ready() noexcept {
 
 std::vector<Apu::StereoSample> MemoryBus::take_audio_samples() {
     return apu_.take_samples();
+}
+
+std::vector<std::uint8_t> MemoryBus::take_serial_output() {
+    return serial_.take_output();
+}
+
+bool MemoryBus::clock_serial_external(bool incoming_bit) {
+    if (!serial_.clock_external(incoming_bit)) {
+        return false;
+    }
+    request_interrupt(Interrupt::serial);
+    return true;
 }
 
 void MemoryBus::set_joypad_button(JoypadButton button, bool pressed) noexcept {
@@ -322,6 +369,15 @@ void MemoryBus::update_timer_input(bool previous_input) noexcept {
 void MemoryBus::increment_timer() noexcept {
     if (timer_reload_delay_ != 0) {
         return;
+    }
+    if (timer_tima_write_window_ != 0) {
+        // A TIMA write in overflow cycle A prevents the old 0xFF value from
+        // overflowing. A non-overflowing timer edge still increments the
+        // newly written value.
+        timer_tima_write_window_ = 0;
+        if (timer_counter_ == 0xFFU) {
+            return;
+        }
     }
     ++timer_counter_;
     if (timer_counter_ == 0) {

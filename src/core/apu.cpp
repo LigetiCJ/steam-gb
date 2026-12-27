@@ -68,7 +68,10 @@ std::uint8_t Apu::read(std::uint16_t address) const noexcept {
     const auto offset = static_cast<std::uint8_t>(address - 0xFF10);
     if (offset >= 0x20) {
         if (wave_.enabled) {
-            return 0xFF;
+            if (wave_.timer != 2) return 0xFF;
+            const auto next_position =
+                static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
+            return wave_ram_[next_position / 2U];
         }
         return wave_ram_[offset - 0x20];
     }
@@ -90,8 +93,15 @@ void Apu::write(std::uint16_t address, std::uint8_t value) noexcept {
     }
     const auto offset = static_cast<std::uint8_t>(address - 0xFF10);
     if (offset >= 0x20) {
-        // A DMG only grants wave RAM access while channel 3 is inactive.
-        if (!wave_.enabled) {
+        if (wave_.enabled) {
+            // DMG wave RAM is available to the CPU only on channel 3's sample
+            // fetch cycle. The timer gives us a T-cycle-granularity window.
+            if (wave_.timer == 2) {
+                const auto next_position =
+                    static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
+                wave_ram_[next_position / 2U] = value;
+            }
+        } else {
             wave_ram_[offset - 0x20] = value;
         }
         return;
@@ -105,11 +115,16 @@ void Apu::write(std::uint16_t address, std::uint8_t value) noexcept {
         } else if (!powered_) {
             powered_ = true;
             registers_.fill(0);
+            // Start with step 0 as the next DIV-APU event.
+            sequencer_step_ = 7;
         }
         return;
     }
     if (powered_) {
         write_register(offset, value);
+    } else if (offset == 0x10) {
+        // DMG length counters survive master power-off and NR41 remains writable.
+        noise_.length = static_cast<std::uint16_t>(64U - (value & 0x3FU));
     }
 }
 
@@ -122,8 +137,10 @@ void Apu::tick(std::uint32_t t_cycles) {
         ++sequencer_cycles_;
         if (sequencer_cycles_ == 8192) {
             sequencer_cycles_ = 0;
-            sequencer_step_ = static_cast<std::uint8_t>((sequencer_step_ + 1U) & 7U);
             if (powered_) {
+                sequencer_step_ = static_cast<std::uint8_t>(
+                    (sequencer_step_ + 1U) & 7U
+                );
                 clock_frame_sequencer();
             }
         }
@@ -196,7 +213,9 @@ void Apu::write_register(std::uint8_t offset, std::uint8_t value) noexcept {
         pulse1_.frequency = static_cast<std::uint16_t>(
             (pulse1_.frequency & 0x00FFU) | ((value & 0x07U) << 8U)
         );
-        pulse1_.length_enable = (value & 0x40U) != 0;
+        apply_length_enable(pulse1_.length_enable, (value & 0x40U) != 0,
+                            pulse1_.length_enable, pulse1_.enabled,
+                            pulse1_.length);
         if ((value & 0x80U) != 0) trigger_pulse(pulse1_, true);
         break;
     case 0x06:
@@ -215,7 +234,9 @@ void Apu::write_register(std::uint8_t offset, std::uint8_t value) noexcept {
         pulse2_.frequency = static_cast<std::uint16_t>(
             (pulse2_.frequency & 0x00FFU) | ((value & 0x07U) << 8U)
         );
-        pulse2_.length_enable = (value & 0x40U) != 0;
+        apply_length_enable(pulse2_.length_enable, (value & 0x40U) != 0,
+                            pulse2_.length_enable, pulse2_.enabled,
+                            pulse2_.length);
         if ((value & 0x80U) != 0) trigger_pulse(pulse2_, false);
         break;
     case 0x0A:
@@ -234,7 +255,8 @@ void Apu::write_register(std::uint8_t offset, std::uint8_t value) noexcept {
         wave_.frequency = static_cast<std::uint16_t>(
             (wave_.frequency & 0x00FFU) | ((value & 0x07U) << 8U)
         );
-        wave_.length_enable = (value & 0x40U) != 0;
+        apply_length_enable(wave_.length_enable, (value & 0x40U) != 0,
+                            wave_.length_enable, wave_.enabled, wave_.length);
         if ((value & 0x80U) != 0) trigger_wave();
         break;
     case 0x10:
@@ -246,7 +268,9 @@ void Apu::write_register(std::uint8_t offset, std::uint8_t value) noexcept {
     case 0x12:
         break;
     case 0x13:
-        noise_.length_enable = (value & 0x40U) != 0;
+        apply_length_enable(noise_.length_enable, (value & 0x40U) != 0,
+                            noise_.length_enable, noise_.enabled,
+                            noise_.length);
         if ((value & 0x80U) != 0) trigger_noise();
         break;
     default:
@@ -255,12 +279,20 @@ void Apu::write_register(std::uint8_t offset, std::uint8_t value) noexcept {
 }
 
 void Apu::power_off() noexcept {
+    const auto pulse1_length = pulse1_.length;
+    const auto pulse2_length = pulse2_.length;
+    const auto wave_length = wave_.length;
+    const auto noise_length = noise_.length;
     powered_ = false;
     registers_.fill(0);
     pulse1_ = {};
     pulse2_ = {};
     wave_ = {};
     noise_ = {};
+    pulse1_.length = pulse1_length;
+    pulse2_.length = pulse2_length;
+    wave_.length = wave_length;
+    noise_.length = noise_length;
     sweep_shadow_ = 0;
     sweep_timer_ = 0;
     sweep_enabled_ = false;
@@ -268,7 +300,12 @@ void Apu::power_off() noexcept {
 }
 
 void Apu::trigger_pulse(Pulse& pulse, bool with_sweep) noexcept {
-    if (pulse.length == 0) pulse.length = 64;
+    if (pulse.length == 0) {
+        pulse.length = 64;
+        if (pulse.length_enable && !next_frame_step_clocks_length()) {
+            --pulse.length;
+        }
+    }
     pulse.enabled = true;
     pulse.timer = pulse_period(pulse.frequency);
     pulse.phase = 0;
@@ -293,15 +330,41 @@ void Apu::trigger_pulse(Pulse& pulse, bool with_sweep) noexcept {
 }
 
 void Apu::trigger_wave() noexcept {
-    if (wave_.length == 0) wave_.length = 256;
+    if (wave_.length == 0) {
+        wave_.length = 256;
+        if (wave_.length_enable && !next_frame_step_clocks_length()) {
+            --wave_.length;
+        }
+    }
+    if (wave_.enabled && wave_.timer == 2) {
+        const auto next_position =
+            static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
+        const auto byte_index = static_cast<std::uint8_t>(next_position / 2U);
+        if (byte_index < 4) {
+            wave_ram_[0] = wave_ram_[byte_index];
+        } else {
+            const auto aligned_index = static_cast<std::uint8_t>(byte_index & 0x0CU);
+            const std::array<std::uint8_t, 4> corruption{
+                wave_ram_[aligned_index],
+                wave_ram_[aligned_index + 1U],
+                wave_ram_[aligned_index + 2U],
+                wave_ram_[aligned_index + 3U]
+            };
+            std::copy(corruption.begin(), corruption.end(), wave_ram_.begin());
+        }
+    }
     wave_.enabled = wave_.dac_enabled;
     wave_.timer = wave_period(wave_.frequency);
     wave_.position = 0;
-    wave_.sample = 0;
 }
 
 void Apu::trigger_noise() noexcept {
-    if (noise_.length == 0) noise_.length = 64;
+    if (noise_.length == 0) {
+        noise_.length = 64;
+        if (noise_.length_enable && !next_frame_step_clocks_length()) {
+            --noise_.length;
+        }
+    }
     noise_.enabled = true;
     noise_.lfsr = 0x7FFF;
     noise_.timer = 0;
@@ -310,6 +373,26 @@ void Apu::trigger_noise() noexcept {
     noise_.envelope_timer = static_cast<std::uint8_t>(envelope & 0x07U);
     if (noise_.envelope_timer == 0) noise_.envelope_timer = 8;
     if ((envelope & 0xF8U) == 0) noise_.enabled = false;
+}
+
+bool Apu::next_frame_step_clocks_length() const noexcept {
+    return ((sequencer_step_ + 1U) & 1U) == 0;
+}
+
+void Apu::apply_length_enable(
+    bool was_enabled,
+    bool new_enabled,
+    bool& is_enabled,
+    bool& channel_enabled,
+    std::uint16_t& length
+) noexcept {
+    is_enabled = new_enabled;
+    if (was_enabled || !new_enabled || next_frame_step_clocks_length() ||
+        length == 0) {
+        return;
+    }
+    --length;
+    if (length == 0) channel_enabled = false;
 }
 
 void Apu::clock_frame_sequencer() noexcept {

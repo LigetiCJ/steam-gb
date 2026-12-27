@@ -132,9 +132,10 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
         }
         if (ly_ < kHeight && dot_ == kMode2Dots) {
             // Fine SCX scrolling discards up to seven pixels at the start of
-            // the line, extending mode 3 by the same number of dots.
+            // the line, extending mode 3 by the same number of dots. Each
+            // selected OBJ can also stall the fetcher (Pan Docs, Rendering).
             mode3_end_ = static_cast<std::uint16_t>(
-                kMode3End + (registers_[3] & 0x07U)
+                kMode3End + (registers_[3] & 0x07U) + mode3_penalty()
             );
             set_mode(kStatMode3, requests);
         } else if (ly_ < kHeight && dot_ == mode3_end_) {
@@ -261,6 +262,70 @@ std::uint8_t Ppu::update_stat_line() noexcept {
     const bool rising = line && !stat_line_;
     stat_line_ = line;
     return rising ? kStatRequest : 0;
+}
+
+std::uint16_t Ppu::mode3_penalty() const noexcept {
+    if ((registers_[0] & 0x02U) == 0) {
+        return 0;
+    }
+
+    const int height = (registers_[0] & 0x04U) != 0 ? 16 : 8;
+    std::array<Sprite, 10> selected{};
+    std::size_t selected_count = 0;
+    for (std::uint8_t index = 0;
+         index < 40 && selected_count < selected.size(); ++index) {
+        const auto base = static_cast<std::size_t>(index) * 4U;
+        const int top = static_cast<int>(oam_[base]) - 16;
+        if (static_cast<int>(ly_) >= top &&
+            static_cast<int>(ly_) < top + height) {
+            selected[selected_count++] = Sprite{
+                static_cast<int>(oam_[base + 1U]) - 8,
+                top,
+                oam_[base + 2U],
+                oam_[base + 3U],
+                index
+            };
+        }
+    }
+
+    // OBJ fetches are scheduled left-to-right, with OAM index as the tie
+    // breaker. Multiple objects in the same BG tile do not each pay the
+    // background-fetch wait, but still pay the six-dot OBJ fetch cost.
+    std::sort(
+        selected.begin(),
+        selected.begin() + static_cast<std::ptrdiff_t>(selected_count),
+        [](const Sprite& left, const Sprite& right) {
+            return left.x < right.x ||
+                   (left.x == right.x && left.index < right.index);
+        }
+    );
+
+    const int scx = registers_[3];
+    int previous_tile = -1;
+    std::uint16_t penalty = 0;
+    for (std::size_t index = 0; index < selected_count; ++index) {
+        const auto& sprite = selected[index];
+        const int oam_x = sprite.x + 8;
+        if (oam_x >= 168) {
+            continue;
+        }
+        if (oam_x == 0) {
+            // An OBJ at X=0 is wholly off-screen but always incurs the
+            // documented 11-dot fetch penalty.
+            penalty += 11;
+            continue;
+        }
+
+        const int tile_position = oam_x + scx;
+        const int tile = tile_position / 8;
+        int wait_dots = 0;
+        if (tile != previous_tile) {
+            wait_dots = std::max(0, 5 - (tile_position % 8));
+            previous_tile = tile;
+        }
+        penalty = static_cast<std::uint16_t>(penalty + 6 + wait_dots);
+    }
+    return penalty;
 }
 
 void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {

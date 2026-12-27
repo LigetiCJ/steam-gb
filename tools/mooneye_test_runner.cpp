@@ -66,6 +66,22 @@ Result run_rom(
             }
             if (current == kFailSignature) {
                 result_registers = registers;
+                std::cerr << "PPU diagnostic: SCX="
+                          << std::hex
+                          << static_cast<unsigned>(bus.read8(0xFF43))
+                          << " LY=" << static_cast<unsigned>(bus.read8(0xFF44))
+                          << " STAT=" << static_cast<unsigned>(bus.read8(0xFF41))
+                          << std::dec << '\n';
+                std::cerr << "HRAM FF80-FF9F:";
+                for (std::uint16_t address = 0xFF80U;
+                     address <= 0xFF9FU; ++address) {
+                    if (((address - 0xFF80U) % 8U) == 0U) {
+                        std::cerr << '\n' << std::hex << address << ':';
+                    }
+                    std::cerr << ' ' << std::hex
+                              << static_cast<unsigned>(bus.read8(address));
+                }
+                std::cerr << std::dec << '\n';
                 return Result::fail;
             }
         }

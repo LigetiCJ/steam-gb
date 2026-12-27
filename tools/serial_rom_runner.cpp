@@ -1,0 +1,132 @@
+#include "steamgb/cartridge.hpp"
+#include "steamgb/cpu.hpp"
+#include "steamgb/memory_bus.hpp"
+
+#include <charconv>
+#include <cstdint>
+#include <filesystem>
+#include <iomanip>
+#include <iostream>
+#include <optional>
+#include <string>
+
+namespace {
+
+constexpr std::uint64_t kDefaultCycleLimit = 1'000'000'000;
+constexpr std::uint8_t kBlarggRunning = 0x80;
+
+std::optional<std::uint8_t> blargg_memory_status(
+    steamgb::MemoryBus& bus,
+    std::string& text
+) {
+    if (bus.read8(0xA001) != 0xDE ||
+        bus.read8(0xA002) != 0xB0 ||
+        bus.read8(0xA003) != 0x61) {
+        return std::nullopt;
+    }
+
+    text.clear();
+    for (std::uint16_t offset = 0; offset < 0x100U; ++offset) {
+        const auto character = bus.read8(static_cast<std::uint16_t>(0xA004U + offset));
+        if (character == 0 || character == 0xFFU) {
+            break;
+        }
+        text.push_back(static_cast<char>(character));
+    }
+    const auto status = bus.read8(0xA000);
+    if (status == 0x80U || status == 0xFFU) {
+        return std::nullopt;
+    }
+    return status;
+}
+
+bool parse_cycle_limit(const char* text, std::uint64_t& cycle_limit) {
+    const std::string input(text);
+    const auto [end, error] =
+        std::from_chars(input.data(), input.data() + input.size(), cycle_limit);
+    return error == std::errc{} && end == input.data() + input.size() &&
+           cycle_limit != 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2 || argc > 3) {
+        std::cerr << "Usage: steamgb-serial-rom-runner <test.gb> [cycle-limit]\n";
+        return 2;
+    }
+
+    std::uint64_t cycle_limit = kDefaultCycleLimit;
+    if (argc == 3 && !parse_cycle_limit(argv[2], cycle_limit)) {
+        std::cerr << "Cycle limit must be a positive integer.\n";
+        return 2;
+    }
+
+    steamgb::Cartridge cartridge;
+    std::string error;
+    if (!steamgb::Cartridge::load(argv[1], cartridge, error)) {
+        std::cerr << "Unable to load test ROM: " << error << '\n';
+        return 2;
+    }
+
+    steamgb::MemoryBus bus(cartridge);
+    steamgb::Cpu cpu;
+    cpu.reset_dmg();
+    std::uint64_t elapsed_cycles = 0;
+    std::string serial_text;
+    std::string blargg_text;
+
+    while (elapsed_cycles < cycle_limit) {
+        elapsed_cycles += cpu.step(bus);
+        const auto bytes = bus.take_serial_output();
+        for (const auto byte : bytes) {
+            const char character = static_cast<char>(byte);
+            serial_text.push_back(character);
+            std::cout.put(character);
+        }
+        std::cout.flush();
+
+        if (serial_text.find("Passed") != std::string::npos) {
+            std::cout << "\nPASS: serial output reported success after "
+                      << elapsed_cycles << " T-cycles\n";
+            return 0;
+        }
+        if (serial_text.find("Failed") != std::string::npos ||
+            serial_text.find("FAIL") != std::string::npos) {
+            std::cout << "\nFAIL: serial output reported failure after "
+                      << elapsed_cycles << " T-cycles\n";
+            return 1;
+        }
+
+        if (const auto status = blargg_memory_status(bus, blargg_text);
+            status && *status != kBlarggRunning) {
+            std::cout << "\nBlargg result: " << blargg_text
+                      << "\nStatus byte: 0x" << std::hex
+                      << static_cast<unsigned>(*status) << std::dec
+                      << " after " << elapsed_cycles << " T-cycles\n";
+            return *status == 0 ? 0 : 1;
+        }
+    }
+
+    const auto& registers = cpu.registers();
+    std::cout << "\nTIMEOUT: no serial pass/fail marker after "
+              << elapsed_cycles << " T-cycles"
+              << " (PC=0x" << std::hex << std::setw(4) << std::setfill('0')
+              << registers.pc << " AF=0x" << std::setw(4) << registers.af()
+              << " BC=0x" << std::setw(4) << registers.bc()
+              << " DE=0x" << std::setw(4) << registers.de()
+              << " HL=0x" << std::setw(4) << registers.hl()
+              << " SP=0x" << std::setw(4) << registers.sp
+              << " IF=0x" << static_cast<unsigned>(bus.read8(0xFF0F))
+              << " IE=0x" << static_cast<unsigned>(bus.read8(0xFFFF))
+              << " next=["
+              << static_cast<unsigned>(bus.read8(registers.pc)) << ' '
+              << static_cast<unsigned>(bus.read8(
+                     static_cast<std::uint16_t>(registers.pc + 1U))) << ' '
+              << static_cast<unsigned>(bus.read8(
+                     static_cast<std::uint16_t>(registers.pc + 2U)))
+              << "] halted=" << std::boolalpha << cpu.halted()
+              << " locked=" << cpu.locked()
+              << std::dec << ")\n";
+    return 3;
+}
