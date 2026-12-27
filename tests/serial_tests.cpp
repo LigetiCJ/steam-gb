@@ -49,6 +49,7 @@ void test_defaults_and_register_masks(steamgb::MemoryBus& bus) {
 }
 
 void test_internal_clock_transfer(steamgb::MemoryBus& bus) {
+    bus.write8(0xFF04, 0); // Make the shared serial/DIV phase deterministic.
     bus.write8(0xFF0F, 0);
     bus.write8(0xFF01, 0xA5);
     bus.write8(0xFF02, 0x81); // Start with the DMG internal clock.
@@ -65,6 +66,25 @@ void test_internal_clock_transfer(steamgb::MemoryBus& bus) {
     const auto output = bus.take_serial_output();
     check(output == std::vector<std::uint8_t>{0xA5}, "completed transmitted byte is drainable");
     check(bus.take_serial_output().empty(), "draining serial output empties its queue");
+}
+
+void test_internal_clock_uses_divider_phase(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge);
+    bus.write8(0xFF04, 0);
+    bus.tick(509);
+    bus.write8(0xFF01, 0xA5);
+    bus.write8(0xFF02, 0x81);
+    bus.tick(2);
+    check((bus.read8(0xFF02) & 0x80U) != 0,
+          "the first serial edge waits for the DIV-derived phase");
+    bus.tick(1);
+    check(bus.read8(0xFF01) == 0x4B,
+          "the first serial bit shifts on the next DIV clock edge");
+    bus.tick(7U * 512U);
+    check((bus.read8(0xFF02) & 0x80U) == 0,
+          "the eighth serial edge completes the phased transfer");
+    check(bus.take_serial_output() == std::vector<std::uint8_t>{0xA5},
+          "phased transfer preserves the byte sent to the disconnected peer");
 }
 
 void test_external_clock_waits(steamgb::MemoryBus& bus) {
@@ -103,6 +123,7 @@ int main() {
     steamgb::MemoryBus bus(cartridge);
     test_defaults_and_register_masks(bus);
     test_internal_clock_transfer(bus);
+    test_internal_clock_uses_divider_phase(cartridge);
     test_external_clock_waits(bus);
     return failures == 0 ? 0 : 1;
 }

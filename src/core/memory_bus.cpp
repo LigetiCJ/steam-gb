@@ -38,10 +38,10 @@ MemoryBus::MemoryBus(Cartridge& cartridge) noexcept : cartridge_(cartridge) {
     // DMG-visible bus registers to the boot-ROM handoff state as well.
     io_[0x01] = 0x00; // SB
     io_[0x02] = 0x7E; // SC
-    // The DIV high byte is $AB at the PC=$0100 handoff, but the divider's
-    // low byte is close to rollover. Mooneye boot_div-dmgABCmgb verifies the
-    // phase after the entry jump and six-NOP sequence: AC, AD, AD, AE, AF, B1.
-    divider_counter_ = 0xABD3;
+    // The DIV high byte is $AB at the PC=$0100 handoff; its low bits are not
+    // documented. This phase aligns the 16-T unconditional entry JP and
+    // Mooneye boot_div-dmgABCmgb's samples (AC, AD, AD, AE, AF, B1).
+    divider_counter_ = 0xABCF;
     interrupt_flags_ = 0x01; // VBlank IF is set at the DMG handoff.
     apu_.reset_dmg_post_boot();
 }
@@ -83,6 +83,10 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
     if (address == kTacAddress) {
         return read_timer_control();
     }
+    if (address == 0xFF03U ||
+        (address >= 0xFF08U && address <= 0xFF0EU)) {
+        return 0xFF;
+    }
     if (address == 0xFF01U || address == 0xFF02U) {
         return serial_.read(address);
     }
@@ -90,7 +94,6 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
         return static_cast<std::uint8_t>(0xE0U | interrupt_flags_);
     }
     if (address == 0xFFFFU) {
-        // Unlike IF, IE's unused high bits read as zero on the DMG.
         return interrupt_enable_;
     }
     if (address == 0xFF1FU) {
@@ -102,6 +105,9 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
     if ((address >= 0xFF40U && address <= 0xFF45U) ||
         (address >= 0xFF47U && address <= 0xFF4BU)) {
         return ppu_.read_register(address);
+    }
+    if (address >= 0xFF4CU && address <= 0xFF7FU) {
+        return 0xFF;
     }
     if (address >= 0xFF00U && address <= 0xFF7FU) {
         return io_[address - 0xFF00U];
@@ -184,8 +190,12 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         update_timer_input(previous_input);
         return;
     }
+    if (address == 0xFF03U ||
+        (address >= 0xFF08U && address <= 0xFF0EU)) {
+        return;
+    }
     if (address == 0xFF01U || address == 0xFF02U) {
-        serial_.write(address, value);
+        serial_.write(address, value, divider_counter_);
         return;
     }
     if (address == kIfAddress) {
@@ -217,6 +227,9 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         }
         return;
     }
+    if (address >= 0xFF4CU && address <= 0xFF7FU) {
+        return;
+    }
     if (address >= 0xFF00U && address <= 0xFF7FU) {
         io_[address - 0xFF00U] = value;
         return;
@@ -225,7 +238,7 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         hram_[address - 0xFF80U] = value;
         return;
     }
-    interrupt_enable_ = value & 0x1FU;
+    interrupt_enable_ = value;
 }
 
 void MemoryBus::tick(std::uint32_t t_cycles) {

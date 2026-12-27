@@ -87,7 +87,9 @@ claim of full compatibility.
 - **DMG Acid2 v1.0:** rendered frame compared against `reference-dmg.png`;
   0 of 23,040 pixels differed.
 - **Mooneye pass:** `daa`, `ei_sequence`, `halt_ime0_ei`, `if_ie_registers`,
-  interrupt `ie_push`, DMG boot `boot_regs/boot_hwio/boot_div`, timer
+  interrupt `ie_push`, DMG ABC boot `boot_regs-dmgABC`,
+  `boot_hwio-dmgABCmgb`, `boot_div-dmgABCmgb`,
+  serial `boot_sclk_align-dmgABCmgb`, and `unused_hwio-GS`, timer
   `tima_reload/tima_write_reloading/tma_write_reloading/tim00/tim01/tim10/tim11`,
   MBC1 `bits_mode/bits_bank1/bits_bank2/bits_ramg`,
   MBC2 `bits_romb/bits_ramg/ram`, MBC5 `rom_512kb`, PPU `stat_lyc_onoff`,
@@ -96,7 +98,8 @@ claim of full compatibility.
   CALL/JP/RET/PUSH/RST interrupt/stack timing probes that overlap DMA also pass
   after bus arbitration fixes. In the full 12-ROM PPU acceptance group, 8 pass;
   the remaining LCD-on/HBlank/SCX and sprite-interrupt timing tests are listed
-  below.
+  below. The full 75-ROM acceptance tree is 62/75 on this DMG-ABC post-boot
+  runner; nine failures are other boot-model variants.
 - **Blargg pass:** the aggregate `cpu_instrs.gb`, all 11
   `cpu_instrs/individual` ROMs, `instr_timing/instr_timing.gb`,
   `mem_timing/mem_timing.gb`, and `mem_timing-2/mem_timing.gb` report success
@@ -105,7 +108,7 @@ claim of full compatibility.
   reports failures in tests `08`–`10` and `12`.
 - **Known failures / incomplete fidelity:** Mooneye's
   `lcdon_timing-GS`, `lcdon_write_timing-GS`, `hblank_ly_scx_timing-GS`, and
-  `intr_2_mode0_timing_sprites` fail. LCD-on and HBlank edge timing need
+  `intr_2_mode0_timing_sprites` fail. LCD-on and HBlank edges need tighter
   CPU/PPU access-phase scheduling; sprite mode-3 fetch penalties are modeled
   but the interrupt-timing ROM still fails. Blargg `oam_bug.gb` fails because
   DMG OAM corruption is not implemented. Blargg DMG-sound `08-len ctr during

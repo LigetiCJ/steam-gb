@@ -1,5 +1,6 @@
 #include "steamgb/memory_bus.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -87,7 +88,25 @@ void test_interrupts(steamgb::MemoryBus& bus) {
     bus.request_interrupt(steamgb::MemoryBus::Interrupt::timer);
     check(bus.read8(0xFF0F) == 0xE4, "interrupt request sets IF and reads unused bits high");
     bus.write8(0xFFFF, 0x15);
-    check(bus.read8(0xFFFF) == 0x15, "IE unused high bits read as zero");
+    check(bus.read8(0xFFFF) == 0x15, "IE reads back low interrupt enables");
+    bus.write8(0xFFFF, 0xE0);
+    check(bus.read8(0xFFFF) == 0xE0,
+          "IE retains the values written to its unused high bits");
+}
+
+void test_unused_io_reads_high(steamgb::MemoryBus& bus) {
+    constexpr std::array<std::uint16_t, 9> addresses{
+        0xFF03, 0xFF08, 0xFF0E, 0xFF4C, 0xFF50,
+        0xFF60, 0xFF6F, 0xFF70, 0xFF7F
+    };
+    for (const auto address : addresses) {
+        bus.write8(address, 0x00);
+        check(bus.read8(address) == 0xFF,
+              "unused DMG I/O reads ones regardless of writes");
+        bus.write8(address, 0xFF);
+        check(bus.read8(address) == 0xFF,
+              "unused DMG I/O remains unimplemented after all-ones write");
+    }
 }
 
 void test_joypad(steamgb::MemoryBus& bus) {
@@ -157,6 +176,7 @@ int main() {
     test_address_mapping(bus);
     test_echo_ram(bus);
     test_interrupts(bus);
+    test_unused_io_reads_high(bus);
     test_joypad(bus);
     test_timer_and_divider(bus);
     test_cartridge_passthrough(bus, cartridge);

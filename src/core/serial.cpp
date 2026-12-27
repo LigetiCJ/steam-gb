@@ -22,7 +22,11 @@ std::uint8_t SerialPort::read(std::uint16_t address) const noexcept {
     return 0xFF;
 }
 
-void SerialPort::write(std::uint16_t address, std::uint8_t value) noexcept {
+void SerialPort::write(
+    std::uint16_t address,
+    std::uint8_t value,
+    std::uint16_t divider_phase
+) noexcept {
     if (address == 0xFF01U) {
         data_ = value;
         return;
@@ -34,7 +38,8 @@ void SerialPort::write(std::uint16_t address, std::uint8_t value) noexcept {
     control_ = static_cast<std::uint8_t>((value & 0x81U) | 0x7EU);
     if ((control_ & kStartBit) != 0) {
         bits_remaining_ = 8;
-        cycles_to_edge_ = kCyclesPerBit;
+        const auto phase = static_cast<std::uint16_t>(divider_phase & 0x01FFU);
+        cycles_to_edge_ = static_cast<std::uint16_t>(kCyclesPerBit - phase);
         transmitted_byte_ = data_;
     } else {
         bits_remaining_ = 0;
