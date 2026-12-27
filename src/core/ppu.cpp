@@ -22,7 +22,7 @@ struct Sprite {
 
 } // namespace
 
-Ppu::Ppu() noexcept {
+Ppu::Ppu(bool dmg_hardware) noexcept : dmg_hardware_(dmg_hardware) {
     // Pan Docs docs/reference/pandocs/Power_Up_Sequence.md, lines 302-313:
     // LCDC=91, STAT=85, LY/LYC/SCY/SCX/WY/WX=00, BGP=FC. OBP0/OBP1
     // are not initialized by the DMG boot ROM; use FF deterministically.
@@ -32,6 +32,131 @@ Ppu::Ppu() noexcept {
     dot_ = 452;
     clear_frame(frame_);
     clear_frame(working_frame_);
+}
+
+void Ppu::cpu_oam_bus_access(OamAccess access) noexcept {
+    if (!dmg_hardware_ || !lcd_enabled() || mode_ != kStatMode2 ||
+        ly_ >= kHeight) {
+        return;
+    }
+    const auto row = static_cast<std::uint8_t>(
+        std::min<std::uint16_t>(dot_ / 4U, 19U));
+    switch (access) {
+    case OamAccess::none:
+        break;
+    case OamAccess::read:
+        corrupt_oam_read(row);
+        break;
+    case OamAccess::write:
+        corrupt_oam_write(row);
+        break;
+    case OamAccess::read_write:
+        corrupt_oam_read_write(row);
+        break;
+    }
+}
+
+void Ppu::corrupt_oam_write(std::uint8_t row) noexcept {
+    if (row == 0 || row >= 20) {
+        return;
+    }
+    const auto word = [this](std::uint8_t row_index,
+                             std::uint8_t word_index) noexcept {
+        const auto offset = static_cast<std::size_t>(row_index) * 8U +
+                            static_cast<std::size_t>(word_index) * 2U;
+        return static_cast<std::uint16_t>(
+            oam_[offset] |
+            (static_cast<std::uint16_t>(oam_[offset + 1U]) << 8U));
+    };
+    const auto put_word = [this](std::uint8_t row_index,
+                                 std::uint8_t word_index,
+                                 std::uint16_t value) noexcept {
+        const auto offset = static_cast<std::size_t>(row_index) * 8U +
+                            static_cast<std::size_t>(word_index) * 2U;
+        oam_[offset] = static_cast<std::uint8_t>(value);
+        oam_[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+    };
+
+    const auto previous = static_cast<std::uint8_t>(row - 1U);
+    const auto a = word(row, 0);
+    const auto b = word(previous, 0);
+    const auto c = word(previous, 2);
+    put_word(row, 0, static_cast<std::uint16_t>(((a ^ c) & (b ^ c)) ^ c));
+    for (std::uint8_t index = 1; index < 4; ++index) {
+        put_word(row, index, word(previous, index));
+    }
+}
+
+void Ppu::corrupt_oam_read(std::uint8_t row) noexcept {
+    if (row == 0 || row >= 20) {
+        return;
+    }
+    const auto word = [this](std::uint8_t row_index,
+                             std::uint8_t word_index) noexcept {
+        const auto offset = static_cast<std::size_t>(row_index) * 8U +
+                            static_cast<std::size_t>(word_index) * 2U;
+        return static_cast<std::uint16_t>(
+            oam_[offset] |
+            (static_cast<std::uint16_t>(oam_[offset + 1U]) << 8U));
+    };
+    const auto put_word = [this](std::uint8_t row_index,
+                                 std::uint8_t word_index,
+                                 std::uint16_t value) noexcept {
+        const auto offset = static_cast<std::size_t>(row_index) * 8U +
+                            static_cast<std::size_t>(word_index) * 2U;
+        oam_[offset] = static_cast<std::uint8_t>(value);
+        oam_[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+    };
+
+    const auto previous = static_cast<std::uint8_t>(row - 1U);
+    const auto a = word(row, 0);
+    const auto b = word(previous, 0);
+    const auto c = word(previous, 2);
+    put_word(row, 0, static_cast<std::uint16_t>(b | (a & c)));
+    for (std::uint8_t index = 1; index < 4; ++index) {
+        put_word(row, index, word(previous, index));
+    }
+}
+
+void Ppu::corrupt_oam_read_write(std::uint8_t row) noexcept {
+    if (row < 4 || row >= 19) {
+        corrupt_oam_read(row);
+        return;
+    }
+
+    const auto word = [this](std::uint8_t row_index,
+                             std::uint8_t word_index) noexcept {
+        const auto offset = static_cast<std::size_t>(row_index) * 8U +
+                            static_cast<std::size_t>(word_index) * 2U;
+        return static_cast<std::uint16_t>(
+            oam_[offset] |
+            (static_cast<std::uint16_t>(oam_[offset + 1U]) << 8U));
+    };
+    const auto put_word = [this](std::uint8_t row_index,
+                                 std::uint8_t word_index,
+                                 std::uint16_t value) noexcept {
+        const auto offset = static_cast<std::size_t>(row_index) * 8U +
+                            static_cast<std::size_t>(word_index) * 2U;
+        oam_[offset] = static_cast<std::uint8_t>(value);
+        oam_[offset + 1U] = static_cast<std::uint8_t>(value >> 8U);
+    };
+    const auto previous = static_cast<std::uint8_t>(row - 1U);
+    const auto two_before = static_cast<std::uint8_t>(row - 2U);
+    const auto a = word(two_before, 0);
+    const auto b = word(previous, 0);
+    const auto c = word(row, 0);
+    const auto d = word(previous, 2);
+    put_word(previous, 0, static_cast<std::uint16_t>(
+        (b & (a | c | d)) | (a & c & d)));
+
+    std::array<std::uint8_t, 8> previous_row{};
+    std::copy_n(oam_.begin() + static_cast<std::ptrdiff_t>(previous) * 8,
+                previous_row.size(), previous_row.begin());
+    for (const auto destination : {row, two_before}) {
+        std::copy(previous_row.begin(), previous_row.end(),
+                  oam_.begin() + static_cast<std::ptrdiff_t>(destination) * 8);
+    }
+    corrupt_oam_read(row);
 }
 
 std::uint8_t Ppu::read_register(std::uint16_t address) const noexcept {

@@ -10,6 +10,24 @@ public:
     [[nodiscard]] virtual std::uint8_t read8(std::uint16_t address) = 0;
     virtual void write8(std::uint16_t address, std::uint8_t value) = 0;
     virtual void tick(std::uint32_t t_cycles) = 0;
+
+    /// Report the CPU's 16-bit increment/decrement unit driving an address.
+    /// Buses without OAM-bug behavior can ignore this event.
+    virtual void idu16(std::uint16_t address) { (void)address; }
+
+    /// A memory access and IDU operation share one machine cycle. Specialized
+    /// buses can model their combined electrical effect; simple buses retain
+    /// the ordinary memory operation and ignore the IDU event.
+    [[nodiscard]] virtual std::uint8_t read8_with_idu(
+        std::uint16_t address, std::uint16_t idu_address) {
+        idu16(idu_address);
+        return read8(address);
+    }
+    virtual void write8_with_idu(
+        std::uint16_t address, std::uint8_t value, std::uint16_t idu_address) {
+        idu16(idu_address);
+        write8(address, value);
+    }
 };
 
 struct CpuRegisters {
@@ -64,7 +82,12 @@ private:
 
     void cycle(CpuBus& bus);
     [[nodiscard]] std::uint8_t read_bus(CpuBus& bus, std::uint16_t address);
+    [[nodiscard]] std::uint8_t read_bus_with_idu(
+        CpuBus& bus, std::uint16_t address, std::uint16_t idu_address);
     void write_bus(CpuBus& bus, std::uint16_t address, std::uint8_t value);
+    void write_bus_with_idu(
+        CpuBus& bus, std::uint16_t address, std::uint8_t value,
+        std::uint16_t idu_address);
     [[nodiscard]] std::uint8_t fetch_opcode(CpuBus& bus);
     [[nodiscard]] std::uint8_t fetch8(CpuBus& bus);
     [[nodiscard]] std::uint16_t fetch16(CpuBus& bus);

@@ -110,11 +110,19 @@ claim of full compatibility.
   `lcdon_timing-GS`, `lcdon_write_timing-GS`, `hblank_ly_scx_timing-GS`, and
   `intr_2_mode0_timing_sprites` fail. LCD-on and HBlank edges need tighter
   CPU/PPU access-phase scheduling; sprite mode-3 fetch penalties are modeled
-  but the interrupt-timing ROM still fails. Blargg `oam_bug.gb` fails because
-  DMG OAM corruption is not implemented. Blargg DMG-sound `08-len ctr during
+  but the interrupt-timing ROM still fails. Blargg DMG-sound `08-len ctr during
   power` and active-wave-RAM cases `09`, `10`, and `12` still fail; length
   retention and CPU/APU access-phase details remain incomplete. Both Mooneye
   TIMA/TMA reload-write tests and Blargg `instr_timing.gb` now pass.
+- **Blargg OAM-corruption status:** `2-causes` and `3-non_causes` pass. With the
+  current M-cycle point-sampled OAM event timing, `1-lcd_sync` fails test 3,
+  `4-scanline_timing` fails test 3, `5-timing_bug` fails test 2,
+  `6-timing_no_bug` reports a mismatch, `8-instr_effect` fails test 2, and
+  `7-timing_effect` times out without a marker at 1 billion T-cycles. The
+  aggregate reports failure (test codes 1:3, 2:ok, 3:ok, 4:3, 5:2, 6:1, 7:1,
+  8:2). The DMG mode-2 row patterns and IDU hooks have focused unit coverage,
+  but exact event alignment remains incomplete. The Mode 2→3 permit-gap
+  straddle is separately not modeled.
 - **Unverified / unsupported:** Blargg `halt_bug.gb` produced no result marker
   within a 1-billion-T-cycle run; Mooneye and unit-level HALT timing tests pass.
   `interrupt_time.gb` requires CGB speed switching and is not a DMG test.

@@ -20,6 +20,8 @@ namespace steamgb {
 /// CGB fast serial and network link behavior are not modeled.
 class MemoryBus final : public CpuBus {
 public:
+    /// Selects model-specific PPU quirks; CGB omits DMG OAM corruption.
+    enum class HardwareModel : std::uint8_t { dmg, cgb };
     enum class Interrupt : std::uint8_t {
         vblank = 0,
         lcd_stat = 1,
@@ -39,11 +41,18 @@ public:
         start,
     };
 
-    explicit MemoryBus(Cartridge& cartridge) noexcept;
+    explicit MemoryBus(
+        Cartridge& cartridge, HardwareModel model = HardwareModel::dmg) noexcept;
 
     [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
     void write8(std::uint16_t address, std::uint8_t value) override;
     void tick(std::uint32_t t_cycles) override;
+    void idu16(std::uint16_t address) override;
+    [[nodiscard]] std::uint8_t read8_with_idu(
+        std::uint16_t address, std::uint16_t idu_address) override;
+    void write8_with_idu(
+        std::uint16_t address, std::uint8_t value,
+        std::uint16_t idu_address) override;
     [[nodiscard]] std::span<const std::uint8_t> frame_rgba() const noexcept;
     [[nodiscard]] bool consume_frame_ready() noexcept;
     [[nodiscard]] std::vector<Apu::StereoSample> take_audio_samples();
@@ -85,6 +94,10 @@ private:
     std::uint8_t dma_index_{};
     bool dma_active_{};
 
+    [[nodiscard]] std::uint8_t read8_impl(
+        std::uint16_t address, Ppu::OamAccess access);
+    void write8_impl(
+        std::uint16_t address, std::uint8_t value, Ppu::OamAccess access);
     [[nodiscard]] std::uint8_t read_joypad() const noexcept;
     [[nodiscard]] std::uint8_t read_timer_control() const noexcept;
     [[nodiscard]] bool timer_input() const noexcept;

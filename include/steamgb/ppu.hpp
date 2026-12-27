@@ -10,7 +10,8 @@ namespace steamgb {
 /// First-pass DMG PPU. Models the LCD-enable startup phase, fine-SCX scrolling,
 /// and OBJ fetch penalties, but uses scanline rendering rather than a pixel
 /// FIFO; mid-line register effects and window timing penalties are not modeled. Also
-/// omits STAT-write/OAM-corruption quirks and line-153's LY reset. Starts at
+/// models the DMG mode-2 OAM corruption quirk and omits STAT-write and
+/// line-153's LY reset. Starts at
 /// the documented DMG post-boot handoff state. The CPU bus advances this unit
 /// in four-T-cycle chunks, so CPU accesses on a PPU transition cannot be
 /// resolved at their exact sub-cycle sampling point.
@@ -21,7 +22,13 @@ public:
     static constexpr std::size_t kFrameBytes = kWidth * kHeight * 4;
     using Frame = std::array<std::uint8_t, kFrameBytes>;
 
-    Ppu() noexcept;
+    explicit Ppu(bool dmg_hardware = true) noexcept;
+
+    enum class OamAccess : std::uint8_t { none, read, write, read_write };
+    /// Report a CPU-side OAM-bus access, including IDU-only writes. This is
+    /// point-sampled at the current PPU dot; Mode 2/3 permit-gap straddles are
+    /// not modeled.
+    void cpu_oam_bus_access(OamAccess access) noexcept;
 
     [[nodiscard]] std::uint8_t read_register(std::uint16_t address) const noexcept;
     /// Returns IF bits requested by a STAT edge, if any.
@@ -57,6 +64,7 @@ private:
 
     std::array<std::uint8_t, 0x2000> vram_{};
     std::array<std::uint8_t, 0xA0> oam_{};
+    bool dmg_hardware_{true};
     std::array<std::uint8_t, 5> registers_{
         0x91, 0x00, 0x00, 0x00, 0x00
     }; // LCDC, STAT enables, SCY, SCX, LYC
@@ -80,6 +88,9 @@ private:
     [[nodiscard]] std::uint8_t stat_value() const noexcept;
     [[nodiscard]] std::uint8_t update_stat_line() noexcept;
     [[nodiscard]] std::uint16_t mode3_penalty() const noexcept;
+    void corrupt_oam_write(std::uint8_t row) noexcept;
+    void corrupt_oam_read(std::uint8_t row) noexcept;
+    void corrupt_oam_read_write(std::uint8_t row) noexcept;
     void set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept;
     void render_scanline() noexcept;
     void clear_frame(Frame& frame) noexcept;

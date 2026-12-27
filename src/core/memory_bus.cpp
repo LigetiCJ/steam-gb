@@ -32,7 +32,8 @@ constexpr DmaBus dma_bus_for_address(std::uint16_t address) noexcept {
 
 } // namespace
 
-MemoryBus::MemoryBus(Cartridge& cartridge) noexcept : cartridge_(cartridge) {
+MemoryBus::MemoryBus(Cartridge& cartridge, HardwareModel model) noexcept
+    : cartridge_(cartridge), ppu_(model == HardwareModel::dmg) {
     io_.fill(0xFF);
     // The CPU starts at $0100 with the boot ROM skipped, so initialize the
     // DMG-visible bus registers to the boot-ROM handoff state as well.
@@ -47,8 +48,16 @@ MemoryBus::MemoryBus(Cartridge& cartridge) noexcept : cartridge_(cartridge) {
 }
 
 std::uint8_t MemoryBus::read8(std::uint16_t address) {
+    return read8_impl(address, Ppu::OamAccess::read);
+}
+
+std::uint8_t MemoryBus::read8_impl(
+    std::uint16_t address, Ppu::OamAccess access) {
     if (dma_blocks_cpu_address(address)) {
         return 0xFF;
+    }
+    if (address >= 0xFE00U && address <= 0xFEFFU) {
+        ppu_.cpu_oam_bus_access(access);
     }
     if (address < 0x8000U || (address >= 0xA000U && address <= 0xBFFFU)) {
         return cartridge_.read(address);
@@ -119,8 +128,16 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
 }
 
 void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
+    write8_impl(address, value, Ppu::OamAccess::write);
+}
+
+void MemoryBus::write8_impl(
+    std::uint16_t address, std::uint8_t value, Ppu::OamAccess access) {
     if (dma_blocks_cpu_address(address)) {
         return;
+    }
+    if (address >= 0xFE00U && address <= 0xFEFFU) {
+        ppu_.cpu_oam_bus_access(access);
     }
     if (address < 0x8000U || (address >= 0xA000U && address <= 0xBFFFU)) {
         cartridge_.write(address, value);
@@ -239,6 +256,37 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         return;
     }
     interrupt_enable_ = value;
+}
+
+void MemoryBus::idu16(std::uint16_t address) {
+    if (address >= 0xFE00U && address <= 0xFEFFU) {
+        ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
+    }
+}
+
+std::uint8_t MemoryBus::read8_with_idu(
+    std::uint16_t address, std::uint16_t idu_address) {
+    const bool memory_oam = address >= 0xFE00U && address <= 0xFEFFU;
+    const bool idu_oam = idu_address >= 0xFE00U && idu_address <= 0xFEFFU;
+    if (idu_oam && !memory_oam) {
+        ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
+    }
+    const auto access = memory_oam
+        ? (idu_oam ? Ppu::OamAccess::read_write : Ppu::OamAccess::read)
+        : Ppu::OamAccess::none;
+    return read8_impl(address, access);
+}
+
+void MemoryBus::write8_with_idu(
+    std::uint16_t address, std::uint8_t value, std::uint16_t idu_address) {
+    const bool memory_oam = address >= 0xFE00U && address <= 0xFEFFU;
+    const bool idu_oam = idu_address >= 0xFE00U && idu_address <= 0xFEFFU;
+    if (idu_oam && !memory_oam) {
+        ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
+    }
+    const auto access = memory_oam
+        ? Ppu::OamAccess::write : Ppu::OamAccess::none;
+    write8_impl(address, value, access);
 }
 
 void MemoryBus::tick(std::uint32_t t_cycles) {
