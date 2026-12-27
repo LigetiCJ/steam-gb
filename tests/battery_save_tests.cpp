@@ -91,9 +91,13 @@ void test_battery_session(const std::filesystem::path& root) {
         const auto imported = reloaded.battery_data();
         check(imported[0x13] == 0xA5 && imported[0x2000] == 23,
               "Raw import did not replace RAM or unexpectedly changed RTC");
+        write_bytes(save_path, {1, 2, 3});
+        reloaded.write(0x0000, 0x0A);
+        reloaded.write(0xA013, 0xCC);
+        check(!save.flush(error) && std::filesystem::file_size(save_path) == 3,
+              "Autosave overwrote a save externally changed during the session");
     }
 
-    write_bytes(save_path, {1, 2, 3});
     auto fresh = load(rom_path);
     steamgb::BatterySave corrupt(fresh);
     check(!corrupt.open(root, error), "Accepted a malformed battery file");

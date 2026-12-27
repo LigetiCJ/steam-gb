@@ -27,10 +27,13 @@ private:
     Cartridge& cartridge_;
     std::filesystem::path path_;
     std::vector<std::uint8_t> last_data_;
+    std::vector<std::uint8_t> last_file_;
     std::uint64_t rom_id_{};
     std::uint64_t last_wall_seconds_{};
     std::intptr_t lock_{-1};
     bool loaded_{};
+
+    [[nodiscard]] bool disk_unchanged(std::string& error) const;
 };
 
 } // namespace steamgb

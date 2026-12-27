@@ -155,12 +155,26 @@ bool BatterySave::open(const std::filesystem::path& root, std::string& error) {
     }
     last_data_.assign(data.begin(), data.end());
     last_wall_seconds_ = read_u64(file.subspan<16, 8>());
+    last_file_ = std::move(bytes);
     const auto now = wall_seconds();
     if (last_wall_seconds_ != 0 && now > last_wall_seconds_) {
         cartridge_.advance_rtc_seconds(now - last_wall_seconds_);
     }
     loaded_ = true;
     return true;
+}
+
+bool BatterySave::disk_unchanged(std::string& error) const {
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path_, ec);
+    if (!ec && !exists && last_file_.empty()) return true;
+    if (!ec && exists && !last_file_.empty()) {
+        std::vector<std::uint8_t> current(last_file_.size());
+        if (!read_exact(path_, current, error)) return false;
+        if (current == last_file_) return true;
+    }
+    error = "Save changed on disk during this session: " + path_.string();
+    return false;
 }
 
 bool BatterySave::import_ram(const std::filesystem::path& source, bool replace,
@@ -172,19 +186,13 @@ bool BatterySave::import_ram(const std::filesystem::path& source, bool replace,
     }
     std::vector<std::uint8_t> ram(ram_size);
     if (!read_exact(source, ram, error)) return false;
-    std::error_code ec;
-    const bool exists = std::filesystem::exists(path_, ec);
-    if (ec) {
-        error = "Cannot inspect existing save: " + ec.message();
-        return false;
-    }
-    if (exists) {
+    if (!disk_unchanged(error)) return false;
+    if (!last_file_.empty()) {
         if (!replace) {
             error = "A save already exists. Use --replace-save to back it up and replace its RAM.";
             return false;
         }
-        std::vector<std::uint8_t> old(kHeaderSize + last_data_.size());
-        if (!read_exact(path_, old, error)) return false;
+        std::error_code ec;
         auto backup = path_.parent_path() / "battery-before-import.sgb";
         for (unsigned suffix = 1; std::filesystem::exists(backup, ec) && !ec; ++suffix) {
             backup = path_.parent_path() / ("battery-before-import-" + std::to_string(suffix) + ".sgb");
@@ -193,7 +201,7 @@ bool BatterySave::import_ram(const std::filesystem::path& source, bool replace,
             error = "Cannot inspect backup path: " + ec.message();
             return false;
         }
-        if (!replace_file(backup, old, error)) return false;
+        if (!replace_file(backup, last_file_, error)) return false;
     }
     if (!cartridge_.import_battery_ram(ram)) {
         error = "Cartridge rejected the raw save.";
@@ -211,6 +219,7 @@ bool BatterySave::flush(std::string& error) {
     }
     auto data = cartridge_.battery_data();
     if (last_data_ == data) return true;
+    if (!disk_unchanged(error)) return false;
     const auto timestamp = std::max(last_wall_seconds_, wall_seconds());
     std::vector<std::uint8_t> file(kMagic.begin(), kMagic.end());
     file.reserve(kHeaderSize + data.size());
@@ -219,6 +228,7 @@ bool BatterySave::flush(std::string& error) {
     file.insert(file.end(), data.begin(), data.end());
     if (!replace_file(path_, file, error)) return false;
     last_data_ = std::move(data);
+    last_file_ = std::move(file);
     last_wall_seconds_ = timestamp;
     return true;
 }
