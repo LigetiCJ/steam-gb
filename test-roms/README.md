@@ -88,6 +88,9 @@ permission from the rights holder.
   and 8/8 `misc` ROMs pass with their documented hardware profiles. This
   includes the full 12-ROM PPU acceptance group. `manual-only`, `utils`, and
   `madness` are separate from these result-marker suites.
+- **Mooneye visual tests:** `sprite_priority` matches exactly. The MGB
+  halted-OAM-DMA render has the correct checkerboard but lacks the expected
+  18-pixel sprite, comparing by shade.
 - **Acid2:** DMG and CGB frames captured after eight frames each match the
   upstream references with zero differing pixels.
 - **Blargg:** DMG and CGB sound aggregates pass all 12 checks. CPU
@@ -103,6 +106,8 @@ permission from the rights holder.
 - **rtc3test v004:** basic (8/8), range (7/7), and sub-second writes (8/8)
   passed on both DMG and CGB after selecting each screen with joypad input.
 - **Remaining raster differences:** at the Mealybug `LD B,B` breakpoint,
-  1/24 DMG-blob and 1/31 CGB-C reference images match exactly. Sampling
-  palette changes during pixel output reduced DMG `m3_bgp_change` from
-  21,252 to 3,338 differing pixels, and CGB-C from 21,200 to 2,437.
+  5/24 DMG-blob and 1/31 CGB-C reference images match exactly. The four
+  newly exact DMG cases are `m3_bgp_change`, `m3_bgp_change_sprites`,
+  `m3_obp0_change`, and `m3_window_timing`. DMG `m3_lcdc_bg_en_change` is
+  down to four differing pixels. CGB-C `m3_bgp_change` improved from 21,200
+  to 2,437 differing pixels.

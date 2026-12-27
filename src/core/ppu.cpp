@@ -280,8 +280,19 @@ std::uint8_t Ppu::write_register(
     switch (address) {
     case 0xFF40: {
         const bool was_enabled = lcd_enabled();
+        const bool bg_was_enabled = (registers_[0] & 1U) != 0;
         registers_[0] = value;
         const bool now_enabled = lcd_enabled();
+        const bool bg_now_enabled = (value & 1U) != 0;
+        // On DMG the first LCD column after an LCDC.0 transition still
+        // sees the old plane gate. The change applies on the next column.
+        // https://ajoneil.github.io/dmg-timing-spec/lcd-output.html
+        if (model_ == Model::dmg && mode_ == kStatMode3 &&
+            bg_was_enabled != bg_now_enabled && dot_ + 1 == dmg_output_dot_) {
+            dmg_bg_output_enabled_ = bg_was_enabled;
+        } else {
+            dmg_bg_output_enabled_ = bg_now_enabled;
+        }
         if (was_enabled && !now_enabled) {
             ly_ = 0;
             dot_ = 0;
@@ -762,6 +773,8 @@ void Ppu::sample_dmg_palettes() noexcept {
     // The CPU delivers its palette writes between dot advances, after the
     // preceding LCD clock. Only visible clocks consume an output column.
     dmg_pixel_palettes_[dmg_output_x_] = {bgp_output_, obp0_, obp1_};
+    dmg_pixel_bg_enabled_[dmg_output_x_] = dmg_bg_output_enabled_;
+    dmg_bg_output_enabled_ = (registers_[0] & 1U) != 0;
     bgp_output_ = bgp_;
     if (mode_ == kStatMode0) {
         // Keep the existing STAT/access timing. The last LCD clocks can trail
@@ -786,7 +799,9 @@ void Ppu::set_dmg_pixel(
 void Ppu::shade_dmg_pixel(std::size_t x) noexcept {
     const auto [color, palette] = dmg_pixels_[x];
     const auto index = static_cast<std::size_t>(palette);
-    const auto shade = palette_shade(dmg_pixel_palettes_[x][index], color);
+    const auto gated_color =
+        palette == DmgPalette::bg && !dmg_pixel_bg_enabled_[x] ? std::uint8_t{0} : color;
+    const auto shade = palette_shade(dmg_pixel_palettes_[x][index], gated_color);
     if (!cgb_compatibility_mode_) {
         write_pixel(working_frame_, x, ly_, shade);
     } else if (palette == DmgPalette::bg) {
@@ -824,7 +839,7 @@ void Ppu::render_scanline() noexcept {
             use_window = true;
             window_used = true;
         }
-        if (bg_enabled) {
+        {
             std::uint8_t pixel_x;
             std::uint8_t pixel_y;
             std::uint16_t map_base;
@@ -949,7 +964,9 @@ void Ppu::render_scanline() noexcept {
                 )
             );
         } else {
-            if ((winner->attributes & 0x80U) != 0 && bg_colors[x] != 0) {
+            const bool bg_at_pixel = x < dmg_output_x_
+                ? dmg_pixel_bg_enabled_[x] : (registers_[0] & 1U) != 0;
+            if ((winner->attributes & 0x80U) != 0 && bg_colors[x] != 0 && bg_at_pixel) {
                 continue;
             }
             const bool second_palette = (winner->attributes & 0x10U) != 0;

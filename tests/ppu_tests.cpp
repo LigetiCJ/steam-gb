@@ -460,6 +460,18 @@ void test_dmg_palette_changes_during_pixel_output() {
           "OBJ fetch pauses palette sampling before the first sprite column");
 }
 
+void test_dmg_background_gate_during_pixel_output() {
+    steamgb::Ppu ppu;
+    ppu.cpu_write_vram(0x8000, 0xFF);
+    (void)ppu.write_register(0xFF47, 0x0C);
+    (void)ppu.tick(4 + 100);
+    (void)ppu.cpu_write_register(0xFF40, 0x90);
+    (void)ppu.tick(144 * 456 - 100);
+    const auto frame = ppu.frame_rgba();
+    check(frame[5 * 4] == 0 && frame[6 * 4] == 0 && frame[7 * 4] == 255,
+          "LCDC.0 changes the background after the one-column output overlap");
+}
+
 void test_window_and_sprite_rendering(steamgb::MemoryBus& bus) {
     bus.write8(0xFF40, 0);
     bus.write8(0x8000, 0x00); // BG tile 0 is color 0.
@@ -637,6 +649,7 @@ int main() {
     test_dmg_mode2_interrupt_dispatch(cartridge);
     test_rendering(bus);
     test_dmg_palette_changes_during_pixel_output();
+    test_dmg_background_gate_during_pixel_output();
     test_window_and_sprite_rendering(bus);
     test_obj_mode3_penalties(cartridge);
     test_oam_mode2_to_mode3_write_window();

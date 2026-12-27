@@ -154,12 +154,14 @@ private:
     bool stat_line_{};
     std::uint8_t window_line_{};
     std::array<std::array<std::uint8_t, 3>, kWidth> dmg_pixel_palettes_{};
+    std::array<bool, kWidth> dmg_pixel_bg_enabled_{};
     std::array<DmgPixel, kWidth> dmg_pixels_{};
     std::array<std::uint8_t, kWidth> dmg_obj_stall_{};
     std::size_t dmg_output_x_{};
     std::uint16_t dmg_output_dot_{};
     std::size_t bgp_write_x_{kWidth};
     std::uint8_t bgp_output_{0xFC};
+    bool dmg_bg_output_enabled_{true};
     Frame frame_{};
     Frame working_frame_{};
     bool frame_ready_{};
