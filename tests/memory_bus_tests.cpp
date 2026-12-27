@@ -46,8 +46,11 @@ void test_address_mapping(steamgb::MemoryBus& bus) {
     check(bus.read8(0x8000) == 0x12 && bus.read8(0x9FFF) == 0x23, "VRAM mapping");
 
     bus.write8(0xC000, 0x34);
+    bus.write8(0xD000, 0x56);
     bus.write8(0xDFFF, 0x45);
-    check(bus.read8(0xC000) == 0x34 && bus.read8(0xDFFF) == 0x45, "WRAM mapping");
+    check(bus.read8(0xC000) == 0x34 && bus.read8(0xD000) == 0x56 &&
+              bus.read8(0xDFFF) == 0x45,
+          "WRAM's two 4 KiB banks map independently");
 
     bus.write8(0xFE00, 0x56);
     bus.write8(0xFE9F, 0x67);
@@ -81,6 +84,9 @@ void test_echo_ram(steamgb::MemoryBus& bus) {
     check(bus.read8(0xE123) == 0xA5, "echo reads mirror WRAM");
     bus.write8(0xFDFF, 0x5A);
     check(bus.read8(0xDDFF) == 0x5A, "echo writes mirror WRAM");
+    bus.write8(0xD123, 0xC3);
+    check(bus.read8(0xF123) == 0xC3,
+          "echo address F000 mirrors the switchable WRAM bank");
 }
 
 void test_interrupts(steamgb::MemoryBus& bus) {
@@ -198,11 +204,11 @@ void test_cpu_oam_write_uses_strobe_context(steamgb::Cartridge& cartridge) {
         return bus.read8(0xFE00);
     };
 
-    check(attempt(76) == 0x11,
+    check(attempt(72) == 0x11,
           "MemoryBus rejects an OAM strobe before the mode-edge permit");
-    check(attempt(77) == 0xA5,
+    check(attempt(76) == 0xA5,
           "MemoryBus passes the T4F OAM strobe context to the PPU permit");
-    check(attempt(79) == 0x11,
+    check(attempt(80) == 0x11,
           "MemoryBus rejects an OAM strobe after the mode-edge permit");
 }
 

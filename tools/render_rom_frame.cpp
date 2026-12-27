@@ -49,10 +49,21 @@ bool write_ppm(
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4) {
+    if (argc != 4 && argc != 6) {
         std::cerr << "Usage: steamgb-render-rom-frame <rom.gb|rom.gbc> "
-                     "<frame-count> <output.ppm>\n";
+                     "<frame-count> <output.ppm> [--model dmg|cgb]\n";
         return 2;
+    }
+    auto model = steamgb::Model::dmg;
+    if (argc == 6) {
+        const std::string model_option(argv[4]);
+        const std::string model_name(argv[5]);
+        if (model_option != "--model" ||
+            (model_name != "dmg" && model_name != "cgb")) {
+            std::cerr << "Model must be selected as --model dmg|cgb.\n";
+            return 2;
+        }
+        model = model_name == "cgb" ? steamgb::Model::cgb : steamgb::Model::dmg;
     }
 
     std::uint32_t requested_frames = 0;
@@ -67,17 +78,19 @@ int main(int argc, char** argv) {
         std::cerr << "Unable to load ROM: " << error << '\n';
         return 1;
     }
-    if ((cartridge.header().cgb_flag & 0xC0U) == 0xC0U) {
-        std::cerr << "UNSUPPORTED: CGB-only ROM; this renderer uses the DMG model.\n";
+    if (model == steamgb::Model::dmg &&
+        (cartridge.header().cgb_flag & 0xC0U) == 0xC0U) {
+        std::cerr << "UNSUPPORTED: CGB-only ROM; select --model cgb.\n";
         return 4;
     }
 
-    steamgb::MemoryBus bus(cartridge);
+    steamgb::MemoryBus bus(cartridge, model);
     steamgb::Cpu cpu;
-    cpu.reset_dmg();
+    if (model == steamgb::Model::cgb) cpu.reset_cgb();
+    else cpu.reset_dmg();
     std::uint32_t completed_frames = 0;
     std::uint64_t instruction_limit =
-        static_cast<std::uint64_t>(requested_frames) * 50'000U;
+        static_cast<std::uint64_t>(requested_frames) * 1'000'000U;
 
     while (completed_frames < requested_frames && instruction_limit-- != 0) {
         (void)cpu.step(bus);

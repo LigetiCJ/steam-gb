@@ -61,6 +61,47 @@ void Cpu::reset_dmg() noexcept {
     step_cycles_ = 0;
 }
 
+void Cpu::reset_cgb() noexcept {
+    registers_ = {};
+    registers_.a = 0x11;
+    registers_.f = 0x80;
+    registers_.d = 0xFF;
+    registers_.e = 0x56;
+    registers_.l = 0x0D;
+    registers_.sp = 0xFFFE;
+    registers_.pc = 0x0100;
+    ime_ = false;
+    halted_ = false;
+    stopped_ = false;
+    locked_ = false;
+    halt_bug_ = false;
+    ime_enable_delay_ = 0;
+    step_cycles_ = 0;
+}
+
+void Cpu::reset_cgb_compatibility(std::uint8_t initial_b) noexcept {
+    // CGB boot ROM state for a monochrome cartridge. B is the documented
+    // title-derived seed where applicable; the caller supplies that checksum.
+    registers_ = {};
+    registers_.a = 0x11;
+    registers_.f = 0x80;
+    registers_.b = initial_b;
+    registers_.c = 0x00;
+    registers_.d = 0x00;
+    registers_.e = 0x08;
+    registers_.set_hl(initial_b == 0x43U || initial_b == 0x58U
+        ? 0x991AU : 0x007CU);
+    registers_.sp = 0xFFFE;
+    registers_.pc = 0x0100;
+    ime_ = false;
+    halted_ = false;
+    stopped_ = false;
+    locked_ = false;
+    halt_bug_ = false;
+    ime_enable_delay_ = 0;
+    step_cycles_ = 0;
+}
+
 std::uint32_t Cpu::step(CpuBus& bus) {
     step_cycles_ = 0;
     if (locked_ || stopped_) {
@@ -106,7 +147,7 @@ std::uint32_t Cpu::step(CpuBus& bus) {
             }
             if (y == 2) { // STOP and its padding byte
                 (void)fetch8(bus);
-                stopped_ = true;
+                stopped_ = !bus.handle_stop();
                 break;
             }
             if (y == 3) {
@@ -415,33 +456,34 @@ bool Cpu::stopped() const noexcept { return stopped_; }
 bool Cpu::locked() const noexcept { return locked_; }
 
 void Cpu::cycle(CpuBus& bus) {
+    bus.set_cpu_halted(halted_);
     bus.tick(4);
-    step_cycles_ += 4;
+    step_cycles_ += 4U + bus.take_stall_cycles();
 }
 
 std::uint8_t Cpu::read_bus(CpuBus& bus, std::uint16_t address) {
     const auto value = bus.read8_cycle(address);
-    step_cycles_ += 4;
+    step_cycles_ += 4U + bus.take_stall_cycles();
     return value;
 }
 
 std::uint8_t Cpu::read_bus_with_idu(
     CpuBus& bus, std::uint16_t address, std::uint16_t idu_address) {
     const auto value = bus.read8_cycle_with_idu(address, idu_address);
-    step_cycles_ += 4;
+    step_cycles_ += 4U + bus.take_stall_cycles();
     return value;
 }
 
 void Cpu::write_bus(CpuBus& bus, std::uint16_t address, std::uint8_t value) {
     bus.write8_cycle(address, value);
-    step_cycles_ += 4;
+    step_cycles_ += 4U + bus.take_stall_cycles();
 }
 
 void Cpu::write_bus_with_idu(
     CpuBus& bus, std::uint16_t address, std::uint8_t value,
     std::uint16_t idu_address) {
     bus.write8_cycle_with_idu(address, value, idu_address);
-    step_cycles_ += 4;
+    step_cycles_ += 4U + bus.take_stall_cycles();
 }
 
 std::uint8_t Cpu::fetch_opcode(CpuBus& bus) {

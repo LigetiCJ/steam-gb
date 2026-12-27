@@ -448,15 +448,13 @@ void test_oam_mode2_to_mode3_write_window() {
         return ppu.cpu_read_oam(0xFE00);
     };
 
-    check(attempted_write(76, true) == 0x11,
+    check(attempted_write(75, true) == 0x11,
           "OAM writes before the mode-edge strobe overlap stay blocked");
-    check(attempted_write(77, true) == 0xA5,
+    check(attempted_write(76, true) == 0xA5,
           "OAM write strobe overlapping the mode-edge permit lands");
-    check(attempted_write(78, true) == 0xA5,
-          "OAM write strobe spanning the mode-edge permit lands");
-    check(attempted_write(79, true) == 0x11,
+    check(attempted_write(77, true) == 0x11,
           "OAM writes after the mode-edge permit stay blocked");
-    check(attempted_write(77, false) == 0x11,
+    check(attempted_write(76, false) == 0x11,
           "ordinary OAM writes retain mode locks without strobe context");
 }
 

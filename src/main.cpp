@@ -215,9 +215,11 @@ int main(int argc, char** argv) {
               << "Header checksum: " << (header.header_checksum_valid ? "valid" : "invalid")
               << '\n';
 
-    steamgb::MemoryBus bus(cartridge);
+    const bool color = (header.cgb_flag & 0x80U) != 0;
+    steamgb::MemoryBus bus(cartridge, color ? steamgb::Model::cgb : steamgb::Model::dmg);
     steamgb::Cpu cpu;
-    cpu.reset_dmg();
+    if (color) cpu.reset_cgb();
+    else cpu.reset_dmg();
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         std::cerr << "SDL initialization failed: " << SDL_GetError() << '\n';
@@ -335,6 +337,7 @@ int main(int argc, char** argv) {
                 kDmgClockHz / 1'000'000'000.0L;
 
             while (cycle_budget >= 4.0L) {
+                const bool double_speed = bus.double_speed();
                 const std::uint32_t cycles = cpu.step(bus);
                 if (cycles == 0) {
                     std::cerr << "CPU returned zero cycles; stopping runtime.\n";
@@ -342,7 +345,7 @@ int main(int argc, char** argv) {
                     running = false;
                     break;
                 }
-                cycle_budget -= static_cast<long double>(cycles);
+                cycle_budget -= static_cast<long double>(cycles) / (double_speed ? 2 : 1);
             }
 
             push_audio_samples(bus, audio_stream);

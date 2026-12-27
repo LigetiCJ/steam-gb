@@ -52,6 +52,12 @@ public:
         write8_with_idu(address, value, idu_address);
         tick(4);
     }
+    /// Apply STOP's model-specific action. Returns true when STOP was consumed
+    /// by a speed switch rather than entering the stopped state.
+    [[nodiscard]] virtual bool handle_stop() { return false; }
+    /// CPU time spent waiting during the most recent tick, e.g. for CGB DMA.
+    [[nodiscard]] virtual std::uint32_t take_stall_cycles() { return 0; }
+    virtual void set_cpu_halted(bool) {}
 };
 
 struct CpuRegisters {
@@ -85,6 +91,9 @@ public:
     static constexpr std::uint8_t kFlagCarry = 0x10;
 
     void reset_dmg() noexcept;
+    void reset_cgb() noexcept;
+    /// CGB hardware after the boot ROM selected DMG compatibility mode.
+    void reset_cgb_compatibility(std::uint8_t initial_b = 0) noexcept;
     [[nodiscard]] std::uint32_t step(CpuBus& bus);
 
     [[nodiscard]] const CpuRegisters& registers() const noexcept;

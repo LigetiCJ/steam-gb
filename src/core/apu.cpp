@@ -1,4 +1,5 @@
 #include "steamgb/apu.hpp"
+#include "steamgb/memory_bus.hpp"
 
 #include <algorithm>
 #include <array>
@@ -20,7 +21,8 @@ std::uint16_t wave_period(std::uint16_t frequency) noexcept {
 
 } // namespace
 
-Apu::Apu(std::uint32_t sample_rate) : sample_rate_(sample_rate) {
+Apu::Apu(std::uint32_t sample_rate, HardwareMode hardware_mode)
+    : sample_rate_(sample_rate), hardware_mode_(hardware_mode) {
     if (sample_rate_ == 0 || sample_rate_ > kClockRate) {
         throw std::invalid_argument("APU sample rate must be between 1 and the DMG clock rate");
     }
@@ -61,6 +63,23 @@ void Apu::reset_dmg_post_boot() noexcept {
     sequencer_step_ = 0;
 }
 
+void Apu::reset_cgb_post_boot(
+    CgbRevision revision,
+    bool compatibility_mode
+) noexcept {
+    reset_dmg_post_boot();
+    hardware_mode_ = HardwareMode::cgb;
+    pulse1_.enabled = compatibility_mode;
+
+    // CGB0's boot ROM leaves wave RAM untouched. Later CGB boot ROMs initialize
+    // it to an alternating 00/FF pattern during their sound setup.
+    if (revision != CgbRevision::cgb0) {
+        for (std::size_t index = 0; index < wave_ram_.size(); ++index) {
+            wave_ram_[index] = (index & 1U) == 0 ? 0x00 : 0xFF;
+        }
+    }
+}
+
 std::uint8_t Apu::read(std::uint16_t address) const noexcept {
     if (address < 0xFF10 || address > 0xFF3F) {
         return 0xFF;
@@ -68,6 +87,9 @@ std::uint8_t Apu::read(std::uint16_t address) const noexcept {
     const auto offset = static_cast<std::uint8_t>(address - 0xFF10);
     if (offset >= 0x20) {
         if (wave_.enabled) {
+            if (hardware_mode_ == HardwareMode::cgb) {
+                return wave_ram_[wave_ram_access_index()];
+            }
             // The legacy CPU bus samples at the machine-cycle boundary.
             // timer==2 looks ahead to the channel fetch within this M-cycle;
             // a phase-aware bus should test the actual fetch T-cycle instead.
@@ -97,6 +119,10 @@ void Apu::write(std::uint16_t address, std::uint8_t value) noexcept {
     const auto offset = static_cast<std::uint8_t>(address - 0xFF10);
     if (offset >= 0x20) {
         if (wave_.enabled) {
+            if (hardware_mode_ == HardwareMode::cgb) {
+                wave_ram_[wave_ram_access_index()] = value;
+                return;
+            }
             // As in read(), timer==2 looks ahead from the machine-cycle
             // boundary to the channel fetch. Keep writes on that same
             // approximate window until the bus exposes a sub-cycle phase.
@@ -119,6 +145,12 @@ void Apu::write(std::uint16_t address, std::uint8_t value) noexcept {
         } else if (!powered_) {
             powered_ = true;
             registers_.fill(0);
+            if (hardware_mode_ == HardwareMode::cgb) {
+                pulse1_.length = 0;
+                pulse2_.length = 0;
+                wave_.length = 0;
+                noise_.length = 0;
+            }
             // Start with step 0 as the next DIV-APU event.
             sequencer_step_ = 7;
         }
@@ -128,22 +160,30 @@ void Apu::write(std::uint16_t address, std::uint8_t value) noexcept {
         write_register(offset, value);
     } else {
         // On DMG, the four length counters remain writable while the APU is
-        // off. Only the counter changes; e.g. NR11/NR21 duty bits are ignored.
-        switch (offset) {
-        case 0x01:
-            pulse1_.length = static_cast<std::uint16_t>(64U - (value & 0x3FU));
-            break;
-        case 0x06:
-            pulse2_.length = static_cast<std::uint16_t>(64U - (value & 0x3FU));
-            break;
-        case 0x0B:
-            wave_.length = static_cast<std::uint16_t>(256U - value);
-            break;
-        case 0x10:
-            noise_.length = static_cast<std::uint16_t>(64U - (value & 0x3FU));
-            break;
-        default:
-            break;
+        // off. CGB hardware ignores these writes.
+        if (hardware_mode_ == HardwareMode::dmg) {
+            switch (offset) {
+            case 0x01:
+                pulse1_.length = static_cast<std::uint16_t>(
+                    64U - (value & 0x3FU)
+                );
+                break;
+            case 0x06:
+                pulse2_.length = static_cast<std::uint16_t>(
+                    64U - (value & 0x3FU)
+                );
+                break;
+            case 0x0B:
+                wave_.length = static_cast<std::uint16_t>(256U - value);
+                break;
+            case 0x10:
+                noise_.length = static_cast<std::uint16_t>(
+                    64U - (value & 0x3FU)
+                );
+                break;
+            default:
+                break;
+            }
         }
     }
 }
@@ -309,10 +349,12 @@ void Apu::power_off() noexcept {
     pulse2_ = {};
     wave_ = {};
     noise_ = {};
-    pulse1_.length = pulse1_length;
-    pulse2_.length = pulse2_length;
-    wave_.length = wave_length;
-    noise_.length = noise_length;
+    if (hardware_mode_ == HardwareMode::dmg) {
+        pulse1_.length = pulse1_length;
+        pulse2_.length = pulse2_length;
+        wave_.length = wave_length;
+        noise_.length = noise_length;
+    }
     sweep_shadow_ = 0;
     sweep_timer_ = 0;
     sweep_enabled_ = false;
@@ -356,7 +398,8 @@ void Apu::trigger_wave() noexcept {
             --wave_.length;
         }
     }
-    if (wave_.enabled && wave_.timer == 2) {
+    if (hardware_mode_ == HardwareMode::dmg &&
+        wave_.enabled && wave_.timer == 2) {
         const auto next_position =
             static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
         const auto byte_index = static_cast<std::uint8_t>(next_position / 2U);
@@ -376,6 +419,7 @@ void Apu::trigger_wave() noexcept {
     wave_.enabled = wave_.dac_enabled;
     wave_.timer = wave_period(wave_.frequency);
     wave_.position = 0;
+    wave_.sample_fetched = false;
 }
 
 void Apu::trigger_noise() noexcept {
@@ -492,6 +536,7 @@ void Apu::clock_channels() noexcept {
         if (wave_.timer == 0) {
             wave_.timer = wave_period(wave_.frequency);
             wave_.position = static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
+            wave_.sample_fetched = true;
             const auto byte = wave_ram_[wave_.position / 2U];
             wave_.sample = (wave_.position & 1U) == 0
                 ? static_cast<std::uint8_t>(byte >> 4U)
@@ -586,6 +631,22 @@ std::uint8_t Apu::wave_output() const noexcept {
 std::uint8_t Apu::noise_output() const noexcept {
     if (!noise_.enabled || (noise_.lfsr & 1U) != 0) return 0;
     return noise_.volume;
+}
+
+std::uint8_t Apu::wave_ram_access_index() const noexcept {
+    if (!wave_.sample_fetched) return 0;
+
+    auto position = static_cast<unsigned>(wave_.position);
+    if (wave_period(wave_.frequency) == 4) {
+        // When the wave period is one CPU machine cycle, the CGB's wave-RAM
+        // fetch address trails the output nibble counter by one fetch phase.
+        // Reads at the timer reload boundary observe the previously fetched
+        // pair.
+        const auto samples_back = wave_.timer == wave_period(wave_.frequency)
+            ? 2U : 1U;
+        position = (position + 32U - samples_back) & 31U;
+    }
+    return static_cast<std::uint8_t>(position / 2U);
 }
 
 } // namespace steamgb

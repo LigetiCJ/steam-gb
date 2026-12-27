@@ -51,15 +51,29 @@ bool parse_cycle_limit(const char* text, std::uint64_t& cycle_limit) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 3) {
-        std::cerr << "Usage: steamgb-serial-rom-runner <test.gb> [cycle-limit]\n";
+    if (argc < 2 || argc > 5) {
+        std::cerr << "Usage: steamgb-serial-rom-runner <test.gb> [cycle-limit] "
+                     "[--model dmg|cgb]\n";
         return 2;
     }
 
     std::uint64_t cycle_limit = kDefaultCycleLimit;
-    if (argc == 3 && !parse_cycle_limit(argv[2], cycle_limit)) {
+    auto model = steamgb::Model::dmg;
+    int argument = 2;
+    if (argument < argc && std::string(argv[argument]) != "--model" &&
+        !parse_cycle_limit(argv[argument++], cycle_limit)) {
         std::cerr << "Cycle limit must be a positive integer.\n";
         return 2;
+    }
+    if (argument < argc) {
+        if (argument + 2 != argc || std::string(argv[argument]) != "--model" ||
+            (std::string(argv[argument + 1]) != "dmg" &&
+             std::string(argv[argument + 1]) != "cgb")) {
+            std::cerr << "Model must be selected as --model dmg|cgb.\n";
+            return 2;
+        }
+        model = std::string(argv[argument + 1]) == "cgb"
+            ? steamgb::Model::cgb : steamgb::Model::dmg;
     }
 
     steamgb::Cartridge cartridge;
@@ -68,14 +82,16 @@ int main(int argc, char** argv) {
         std::cerr << "Unable to load test ROM: " << error << '\n';
         return 2;
     }
-    if ((cartridge.header().cgb_flag & 0xC0U) == 0xC0U) {
-        std::cerr << "UNSUPPORTED: CGB-only ROM; this runner uses the DMG model.\n";
+    if (model == steamgb::Model::dmg &&
+        (cartridge.header().cgb_flag & 0xC0U) == 0xC0U) {
+        std::cerr << "UNSUPPORTED: CGB-only ROM; select --model cgb.\n";
         return 4;
     }
 
-    steamgb::MemoryBus bus(cartridge);
+    steamgb::MemoryBus bus(cartridge, model);
     steamgb::Cpu cpu;
-    cpu.reset_dmg();
+    if (model == steamgb::Model::cgb) cpu.reset_cgb();
+    else cpu.reset_dmg();
     std::uint64_t elapsed_cycles = 0;
     std::string serial_text;
     std::string blargg_text;

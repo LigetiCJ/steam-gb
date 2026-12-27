@@ -162,4 +162,11 @@ if(STEAMGB_BUILD_TESTS)
     target_link_libraries(steamgb_ppu_tests PRIVATE steamgb_core)
     target_compile_features(steamgb_ppu_tests PRIVATE cxx_std_20)
     add_test(NAME steamgb_ppu_tests COMMAND steamgb_ppu_tests)
+
+    add_executable(steamgb_cgb_tests
+        tests/cgb_tests.cpp
+    )
+    target_link_libraries(steamgb_cgb_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_cgb_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_cgb_tests COMMAND steamgb_cgb_tests)
 endif()

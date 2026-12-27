@@ -6,7 +6,9 @@
 
 namespace steamgb {
 
-/// A small, deterministic DMG audio unit. This is a digital approximation:
+enum class CgbRevision : std::uint8_t;
+
+/// A small, deterministic DMG/CGB audio unit. This is a digital approximation:
 /// it does not model analog filtering, DAC quirks, or sub-cycle register timing.
 /// PCM is sampled from the current digital channel levels using a rational
 /// phase accumulator (no band-limited interpolation), so high frequencies may
@@ -17,6 +19,11 @@ public:
     static constexpr std::uint32_t kClockRate = 4'194'304;
     static constexpr std::uint32_t kDefaultSampleRate = 48'000;
 
+    enum class HardwareMode : std::uint8_t {
+        dmg,
+        cgb,
+    };
+
     struct StereoSample {
         std::int16_t left{};
         std::int16_t right{};
@@ -24,10 +31,16 @@ public:
         friend bool operator==(const StereoSample&, const StereoSample&) = default;
     };
 
-    explicit Apu(std::uint32_t sample_rate = kDefaultSampleRate);
+    explicit Apu(
+        std::uint32_t sample_rate = kDefaultSampleRate,
+        HardwareMode hardware_mode = HardwareMode::dmg
+    );
 
     /// Initialize the documented DMG boot-ROM handoff register/channel state.
     void reset_dmg_post_boot() noexcept;
+    /// Initialize the CGB boot-ROM handoff state for its selected revision and
+    /// native/DMG-compatibility boot path.
+    void reset_cgb_post_boot(CgbRevision revision, bool compatibility_mode) noexcept;
 
     /// Read/write an APU register in the FF10-FF3F range.
     /// Addresses outside that range read as FF and ignore writes.
@@ -58,6 +71,7 @@ private:
         bool enabled{};
         bool dac_enabled{};
         bool length_enable{};
+        bool sample_fetched{};
         std::uint16_t length{};
         std::uint16_t frequency{};
         std::uint16_t timer{};
@@ -83,6 +97,7 @@ private:
     Noise noise_{};
     bool powered_{};
     std::uint32_t sample_rate_{};
+    HardwareMode hardware_mode_{HardwareMode::dmg};
     std::uint32_t sample_phase_{};
     std::uint32_t sequencer_cycles_{};
     std::uint8_t sequencer_step_{};
@@ -112,6 +127,7 @@ private:
     [[nodiscard]] std::uint8_t pulse_output(const Pulse& pulse) const noexcept;
     [[nodiscard]] std::uint8_t wave_output() const noexcept;
     [[nodiscard]] std::uint8_t noise_output() const noexcept;
+    [[nodiscard]] std::uint8_t wave_ram_access_index() const noexcept;
 };
 
 } // namespace steamgb

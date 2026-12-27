@@ -11,6 +11,9 @@ namespace steamgb {
 /// through clock_external.
 class SerialPort final {
 public:
+    /// Initialize the serial control register to its post-boot model value.
+    void reset_post_boot(bool cgb) noexcept;
+
     /// Read/write SB ($FF01) or SC ($FF02).
     [[nodiscard]] std::uint8_t read(std::uint16_t address) const noexcept;
     void write(

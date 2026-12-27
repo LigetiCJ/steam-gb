@@ -43,15 +43,40 @@ std::uint64_t parse_cycle_limit(const char* text, bool& valid) {
 
 Result run_rom(
     steamgb::Cartridge& cartridge,
+    steamgb::Model model,
+    steamgb::CgbRevision cgb_revision,
     std::uint64_t cycle_limit,
     std::uint64_t& elapsed_cycles,
     steamgb::CpuRegisters& result_registers,
     std::uint16_t& last_pc,
     std::uint8_t& last_opcode
 ) {
-    steamgb::MemoryBus bus(cartridge);
+    const bool cgb_compatibility_mode = model == steamgb::Model::cgb &&
+        (cartridge.header().cgb_flag & 0x80U) == 0;
+    steamgb::MemoryBus bus(
+        cartridge, model, cgb_compatibility_mode, cgb_revision);
     steamgb::Cpu cpu;
-    cpu.reset_dmg();
+    if (model != steamgb::Model::cgb) {
+        cpu.reset_dmg();
+    } else if (cgb_compatibility_mode) {
+        std::uint8_t initial_b = 0;
+        const auto old_licensee = cartridge.read(0x014BU);
+        const bool title_checksum_is_used =
+            old_licensee == 0x01U ||
+            (old_licensee == 0x33U &&
+             cartridge.read(0x0144U) == static_cast<std::uint8_t>('0') &&
+             cartridge.read(0x0145U) == static_cast<std::uint8_t>('1'));
+        if (title_checksum_is_used) {
+            for (std::uint16_t address = 0x0134U; address <= 0x0143U; ++address) {
+                initial_b = static_cast<std::uint8_t>(
+                    initial_b + cartridge.read(address)
+                );
+            }
+        }
+        cpu.reset_cgb_compatibility(initial_b);
+    } else {
+        cpu.reset_cgb();
+    }
     elapsed_cycles = 0;
 
     while (elapsed_cycles < cycle_limit) {
@@ -99,19 +124,67 @@ Result run_rom(
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 3) {
-        std::cerr << "Usage: steamgb-mooneye-runner <test.gb> [cycle-limit]\n";
+    if (argc < 2) {
+        std::cerr << "Usage: steamgb-mooneye-runner <test.gb> [cycle-limit] "
+                     "[--model dmg|cgb] "
+                     "[--cgb-revision cgb0|cgbABCDE]\n";
         return 2;
     }
 
     std::uint64_t cycle_limit = kDefaultCycleLimit;
-    if (argc == 3) {
+    auto model = steamgb::Model::dmg;
+    auto cgb_revision = steamgb::CgbRevision::cgb_abcde;
+    bool cycle_limit_seen = false;
+    bool model_seen = false;
+    bool cgb_revision_seen = false;
+    for (int argument = 2; argument < argc;) {
+        const std::string option(argv[argument++]);
+        if (option == "--model") {
+            if (model_seen || argument >= argc ||
+                (std::string(argv[argument]) != "dmg" &&
+                 std::string(argv[argument]) != "cgb")) {
+                std::cerr << "Model must be selected as --model dmg|cgb.\n";
+                return 2;
+            }
+            model = std::string(argv[argument++]) == "cgb"
+                ? steamgb::Model::cgb : steamgb::Model::dmg;
+            model_seen = true;
+            continue;
+        }
+        if (option == "--cgb-revision") {
+            if (cgb_revision_seen || argument >= argc) {
+                std::cerr << "CGB revision must be selected as "
+                             "--cgb-revision cgb0|cgbABCDE.\n";
+                return 2;
+            }
+            const std::string revision(argv[argument++]);
+            if (revision == "cgb0") {
+                cgb_revision = steamgb::CgbRevision::cgb0;
+            } else if (revision == "cgbABCDE") {
+                cgb_revision = steamgb::CgbRevision::cgb_abcde;
+            } else {
+                std::cerr << "CGB revision must be selected as "
+                             "--cgb-revision cgb0|cgbABCDE.\n";
+                return 2;
+            }
+            cgb_revision_seen = true;
+            continue;
+        }
+        if (option.starts_with("--") || cycle_limit_seen) {
+            std::cerr << "Unexpected argument: " << option << '\n';
+            return 2;
+        }
         bool valid = false;
-        cycle_limit = parse_cycle_limit(argv[2], valid);
+        cycle_limit = parse_cycle_limit(option.c_str(), valid);
         if (!valid) {
             std::cerr << "Cycle limit must be a positive integer.\n";
             return 2;
         }
+        cycle_limit_seen = true;
+    }
+    if (cgb_revision_seen && model != steamgb::Model::cgb) {
+        std::cerr << "--cgb-revision requires --model cgb.\n";
+        return 2;
     }
 
     steamgb::Cartridge cartridge;
@@ -120,9 +193,9 @@ int main(int argc, char** argv) {
         std::cerr << "Unable to load test ROM: " << error << '\n';
         return 2;
     }
-    if ((cartridge.header().cgb_flag & 0xC0U) == 0xC0U) {
-        std::cerr << "This runner currently tests the DMG CPU path; ROM header "
-                     "marks this image CGB-only.\n";
+    if (model == steamgb::Model::dmg &&
+        (cartridge.header().cgb_flag & 0xC0U) == 0xC0U) {
+        std::cerr << "UNSUPPORTED: CGB-only ROM; select --model cgb.\n";
         return 2;
     }
 
@@ -131,7 +204,8 @@ int main(int argc, char** argv) {
     std::uint16_t last_pc = 0;
     std::uint8_t last_opcode = 0;
     const auto result = run_rom(
-        cartridge, cycle_limit, elapsed_cycles, registers, last_pc, last_opcode
+        cartridge, model, cgb_revision, cycle_limit, elapsed_cycles,
+        registers, last_pc, last_opcode
     );
     const char* result_name =
         result == Result::pass ? "PASS" :
