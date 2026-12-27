@@ -305,6 +305,19 @@ bool Cartridge::load(
     return true;
 }
 
+std::uint8_t Cartridge::cgb_compatibility_title_checksum() const noexcept {
+    const auto old_licensee = read(0x014B);
+    const bool nintendo = old_licensee == 0x01 ||
+        (old_licensee == 0x33 && read(0x0144) == '0' && read(0x0145) == '1');
+    std::uint8_t checksum = 0;
+    if (nintendo) {
+        for (std::uint16_t address = 0x0134; address <= 0x0143; ++address) {
+            checksum = static_cast<std::uint8_t>(checksum + read(address));
+        }
+    }
+    return checksum;
+}
+
 const CartridgeHeader& Cartridge::header() const noexcept {
     return header_;
 }

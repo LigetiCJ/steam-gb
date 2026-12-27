@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -51,7 +52,7 @@ bool write_ppm(
 int main(int argc, char** argv) {
     if (argc != 4 && argc != 6) {
         std::cerr << "Usage: steamgb-render-rom-frame <rom.gb|rom.gbc> "
-                     "<frame-count> <output.ppm> [--model dmg|cgb]\n";
+                     "<frame-count|breakpoint> <output.ppm> [--model dmg|cgb]\n";
         return 2;
     }
     auto model = steamgb::Model::dmg;
@@ -67,8 +68,9 @@ int main(int argc, char** argv) {
     }
 
     std::uint32_t requested_frames = 0;
-    if (!parse_frame_count(argv[2], requested_frames)) {
-        std::cerr << "Frame count must be an integer from 1 to 1000.\n";
+    const bool capture_breakpoint = std::string_view(argv[2]) == "breakpoint";
+    if (!capture_breakpoint && !parse_frame_count(argv[2], requested_frames)) {
+        std::cerr << "Use a frame count from 1 to 1000 or 'breakpoint'.\n";
         return 2;
     }
 
@@ -84,22 +86,36 @@ int main(int argc, char** argv) {
         return 4;
     }
 
-    steamgb::MemoryBus bus(cartridge, model);
+    const bool compatibility = model == steamgb::Model::cgb &&
+                               (cartridge.header().cgb_flag & 0x80U) == 0;
+    steamgb::MemoryBus bus(cartridge, model, compatibility);
     steamgb::Cpu cpu;
-    if (model == steamgb::Model::cgb) cpu.reset_cgb();
+    if (compatibility) cpu.reset_cgb_compatibility(cartridge.cgb_compatibility_title_checksum());
+    else if (model == steamgb::Model::cgb) cpu.reset_cgb();
     else cpu.reset_dmg();
     std::uint32_t completed_frames = 0;
-    std::uint64_t instruction_limit =
-        static_cast<std::uint64_t>(requested_frames) * 1'000'000U;
+    std::uint64_t instruction_limit = capture_breakpoint ? 10'000'000U
+        : static_cast<std::uint64_t>(requested_frames) * 1'000'000U;
 
-    while (completed_frames < requested_frames && instruction_limit-- != 0) {
+    bool reached_breakpoint = false;
+    while (instruction_limit-- != 0 &&
+           (capture_breakpoint || completed_frames < requested_frames)) {
+        if (capture_breakpoint && !cpu.halted() && !cpu.locked() &&
+            !cpu.stopped() && bus.peek8(cpu.registers().pc) == 0x40U) {
+            reached_breakpoint = true;
+            break;
+        }
         (void)cpu.step(bus);
         if (bus.consume_frame_ready()) {
             ++completed_frames;
         }
     }
 
-    if (completed_frames != requested_frames) {
+    if (capture_breakpoint && !reached_breakpoint) {
+        std::cerr << "ROM did not reach LD B,B within the instruction limit.\n";
+        return 1;
+    }
+    if (!capture_breakpoint && completed_frames != requested_frames) {
         std::cerr << "ROM did not produce " << requested_frames
                   << " completed frame(s) within the instruction limit.\n";
         return 1;
@@ -107,7 +123,7 @@ int main(int argc, char** argv) {
     if (!write_ppm(argv[3], bus.frame_rgba())) {
         return 1;
     }
-    std::cout << "Wrote " << requested_frames << " frame(s) to "
-              << argv[3] << '\n';
+    std::cout << "Wrote " << argv[3] << " after " << completed_frames
+              << " completed frame(s)\n";
     return 0;
 }

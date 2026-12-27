@@ -24,8 +24,7 @@ enum class CgbRevision : std::uint8_t {
 /// The bus does not own its cartridge; it must outlive this object. It
 /// integrates the PPU/APU/serial port, OAM DMA, and the implemented CGB
 /// memory/timing features. Startup state is initialized to the selected
-/// post-boot handoff profile; boot ROM execution and native CGB APU
-/// differences are not modeled.
+/// post-boot handoff profile without executing a boot ROM.
 class MemoryBus final : public CpuBus {
 public:
     enum class Interrupt : std::uint8_t {
@@ -62,6 +61,8 @@ public:
     ) noexcept;
 
     [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
+    /// Inspect a byte without driving the CPU's OAM bus.
+    [[nodiscard]] std::uint8_t peek8(std::uint16_t address);
     void write8(std::uint16_t address, std::uint8_t value) override;
     void tick(std::uint32_t t_cycles) override;
     [[nodiscard]] std::uint8_t read8_cycle(std::uint16_t address) override;

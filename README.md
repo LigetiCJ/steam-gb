@@ -36,11 +36,12 @@ The intended controls are the arrow keys for movement, **Z**/**X** for A/B,
 controller maps its D-pad, South/East face buttons, Back, and Start buttons to
 the same inputs. Steam is not required for single-player runtime use.
 
-The SDL runtime loads the supplied cartridge, resets the CPU to DMG startup
-state, paces CPU T-cycles against a steady clock at 4,194,304 cycles per second,
-uploads completed 160x144 RGBA frames, and queues optional SDL3 APU audio.
-Requires C++20 and SDL3's video, gamepad, and audio APIs; CGB emulation, save
-persistence, and many mapper peripherals remain incomplete.
+The SDL runtime selects DMG or CGB from the cartridge header and starts from
+the corresponding post-boot state. It paces emulation against the 4,194,304 Hz
+base clock, uploads completed 160×144 RGBA frames, and queues optional SDL3
+audio. CGB rendering, banked memory, speed switching, and VRAM DMA are
+implemented. Mid-scanline rendering, save persistence, and some hardware
+quirks remain incomplete.
 
 See [DESIGN.md](DESIGN.md) for architecture and milestones, and
 [docs/REFERENCES.md](docs/REFERENCES.md) for hardware documentation.

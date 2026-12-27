@@ -5,9 +5,9 @@
 
 namespace steamgb {
 
-/// Deterministic DMG serial port. The normal internal clock is 8192 Hz
-/// (512 CPU T-cycles per bit) and its phase follows DIV; CGB fast serial and
-/// network link are not yet supported. External-clock transfers advance only
+/// Deterministic serial port. The internal clock uses 512 CPU T-cycles per
+/// bit, or 16 CPU T-cycles in CGB fast mode. The first edge follows DIV.
+/// External-clock transfers advance only
 /// through clock_external.
 class SerialPort final {
 public:
@@ -39,8 +39,10 @@ private:
     std::uint8_t bits_remaining_{};
     std::uint16_t cycles_to_edge_{};
     std::uint8_t transmitted_byte_{};
+    bool cgb_{};
     std::vector<std::uint8_t> output_{};
 
+    [[nodiscard]] std::uint16_t cycles_per_bit() const noexcept;
     void shift(bool incoming_bit) noexcept;
     void complete();
 };

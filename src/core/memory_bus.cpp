@@ -61,7 +61,7 @@ MemoryBus::MemoryBus(
       model_(model),
       cgb_compatibility_mode_(model == Model::cgb && cgb_compatibility_mode),
       cgb_revision_(cgb_revision),
-      ppu_(model),
+      ppu_(model, cgb_compatibility_mode_),
       apu_(
           Apu::kDefaultSampleRate,
           model == Model::cgb ? Apu::HardwareMode::cgb : Apu::HardwareMode::dmg
@@ -126,6 +126,10 @@ void MemoryBus::seed_post_boot_timing(
 
 std::uint8_t MemoryBus::read8(std::uint16_t address) {
     return read8_impl(address, Ppu::OamAccess::read);
+}
+
+std::uint8_t MemoryBus::peek8(std::uint16_t address) {
+    return read8_impl(address, Ppu::OamAccess::none);
 }
 
 std::uint8_t MemoryBus::read8_impl(
@@ -441,9 +445,7 @@ void MemoryBus::write8_impl(
         return;
     }
     if (address == 0xFF4FU || (address >= 0xFF68U && address <= 0xFF6CU)) {
-        if (model_ == Model::cgb &&
-            !(cgb_compatibility_mode_ &&
-              address >= 0xFF68U)) {
+        if (model_ == Model::cgb && !cgb_compatibility_mode_) {
             ppu_.write_cgb_register(address, value);
         }
         return;
@@ -881,12 +883,14 @@ void MemoryBus::tick_cpu_cycle() {
 
     if (!double_speed_) {
         tick_base_cycle();
-        return;
+    } else {
+        speed_phase_ = !speed_phase_;
+        if (!speed_phase_) {
+            tick_base_cycle();
+        }
     }
-    speed_phase_ = !speed_phase_;
-    if (!speed_phase_) {
-        tick_base_cycle();
-    }
+    // OAM DMA takes 160 CPU machine cycles at either CPU speed.
+    tick_oam_dma();
 }
 
 void MemoryBus::tick_base_cycle() {
@@ -906,7 +910,6 @@ void MemoryBus::tick_base_cycle() {
         previous_mode != 0 && current_mode == 0) {
         start_hdma_block();
     }
-    tick_oam_dma();
     tick_hdma();
 }
 

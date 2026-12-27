@@ -157,21 +157,7 @@ Result run_rom(
     if (model != steamgb::Model::cgb) {
         cpu.reset_dmg();
     } else if (cgb_compatibility_mode) {
-        std::uint8_t initial_b = 0;
-        const auto old_licensee = cartridge.read(0x014BU);
-        const bool title_checksum_is_used =
-            old_licensee == 0x01U ||
-            (old_licensee == 0x33U &&
-             cartridge.read(0x0144U) == static_cast<std::uint8_t>('0') &&
-             cartridge.read(0x0145U) == static_cast<std::uint8_t>('1'));
-        if (title_checksum_is_used) {
-            for (std::uint16_t address = 0x0134U; address <= 0x0143U; ++address) {
-                initial_b = static_cast<std::uint8_t>(
-                    initial_b + cartridge.read(address)
-                );
-            }
-        }
-        cpu.reset_cgb_compatibility(initial_b);
+        cpu.reset_cgb_compatibility(cartridge.cgb_compatibility_title_checksum());
     } else {
         cpu.reset_cgb();
     }
@@ -181,7 +167,7 @@ Result run_rom(
     while (elapsed_cycles < cycle_limit) {
         const auto& registers = cpu.registers();
         last_pc = registers.pc;
-        last_opcode = bus.read8(last_pc);
+        last_opcode = bus.peek8(last_pc);
         if (last_opcode == 0x40U) { // LD B,B: Mooneye breakpoint marker.
             const auto current = signature(registers);
             if (current == kPassSignature) {

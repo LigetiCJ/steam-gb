@@ -107,6 +107,23 @@ void test_external_clock_waits(steamgb::MemoryBus& bus) {
           "external completion records transmitted byte");
 }
 
+void test_cgb_fast_clock(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge, steamgb::Model::cgb);
+    bus.write8(0xFF04, 0);
+    bus.write8(0xFF01, 0xA5);
+    bus.write8(0xFF02, 0x83);
+    bus.tick(16);
+    bus.write8(0xFF01, 0x00);
+    bus.tick(111);
+    check(bus.read8(0xFF02) == 0xFF, "fast serial still active one T before completion");
+    bus.tick(1);
+    check(bus.read8(0xFF02) == 0x7F, "fast serial completes after 128 CPU T-cycles");
+    check(bus.take_serial_output() == std::vector<std::uint8_t>{0x80},
+          "serial capture records the bits actually shifted out");
+    bus.write8(0xFF02, 0);
+    check(bus.read8(0xFF02) == 0x7C, "CGB SC bit 1 is writable");
+}
+
 } // namespace
 
 int main() {
@@ -125,5 +142,6 @@ int main() {
     test_internal_clock_transfer(bus);
     test_internal_clock_uses_divider_phase(cartridge);
     test_external_clock_waits(bus);
+    test_cgb_fast_clock(cartridge);
     return failures == 0 ? 0 : 1;
 }

@@ -55,8 +55,10 @@ permission from the rights holder.
 - Build the optional Mooneye result-marker runner with
   `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`, then run
   `build/steamgb-mooneye-runner path/to/test.gb`. It watches the documented
-  `LD B,B` breakpoint and Fibonacci pass/fail register signatures. The runner
-  does not yet select hardware-model variants.
+  `LD B,B` breakpoint and Fibonacci pass/fail register signatures. Use
+  `--model dmg|dmg0|mgb|sgb|sgb2|cgb|agb` to select a post-boot profile
+  and `--cgb-revision cgb0|cgbABCDE` to select a CGB divider phase. SGB and AGB
+  profiles cover boot handoff, not full emulation of those consoles.
 - `build/steamgb-serial-rom-runner path/to/test.gb [cycle-limit]` captures SB/SC
   text and Blargg's optional `$A000` status/signature. The serial device currently
   models a disconnected peer (incoming bits are high) or explicitly supplied
@@ -66,15 +68,15 @@ permission from the rights holder.
   requiring a serial link, a hardware model other than DMG, or model-specific
   boot behavior should not be counted as DMG failures without adapting their
   documented expectations.
-- The Mooneye, serial, and frame-render runners reject header-marked CGB-only
-  ROMs as `UNSUPPORTED`; they do not silently treat a DMG run as a CGB result.
+- Select `--model cgb` to run CGB-only ROMs. Use
+  `steamgb-render-rom-frame <rom> breakpoint <output.ppm>` for screenshot
+  tests that signal completion with `LD B,B`.
 - Mealybug tests specifically exercise mid-mode-3 effects. This PPU's initial
   scanline renderer models SCX and OBJ timing penalties but not the pixel FIFO,
   mid-line register effects, or window fetch penalty, so many Mealybug tests
   are expected to fail until dot/FIFO timing is implemented.
 - `dmg-acid2` is a useful visual test, but no screenshot comparison is wired
   into CTest yet.
-- CGB tests are for future CGB support; the current emulator is DMG-first.
 - Preserve applicable upstream notices if test material is ever redistributed.
   The no-license Blargg/MBC3 tester assets must not be redistributed without
   permission. All test assets must remain separate from product ROMs and
@@ -82,57 +84,22 @@ permission from the rights holder.
 
 ## Verification snapshot (2026-12-27)
 
-Results below are from the current DMG implementation and the downloaded
-Mooneye build `mts-20260714-0944-31510e1`. They are a targeted sample, not a
-claim of full compatibility.
-
-- **DMG Acid2 v1.0:** rendered frame compared against `reference-dmg.png`;
-  0 of 23,040 pixels differed.
-- **Mooneye pass:** `daa`, `ei_sequence`, `halt_ime0_ei`, `if_ie_registers`,
-  interrupt `ie_push`, DMG ABC boot `boot_regs-dmgABC`,
-  `boot_hwio-dmgABCmgb`, `boot_div-dmgABCmgb`,
-  serial `boot_sclk_align-dmgABCmgb`, and `unused_hwio-GS`, timer
-  `tima_reload/tima_write_reloading/tma_write_reloading/tim00/tim01/tim10/tim11`,
-  MBC1 `bits_mode/bits_bank1/bits_bank2/bits_ramg`,
-  MBC2 `bits_romb/bits_ramg/ram`, MBC5 `rom_512kb`, and PPU
-  `hblank_ly_scx_timing-GS`, `intr_1_2_timing-GS`, `intr_2_0_timing`,
-  `intr_2_mode0_timing`, `intr_2_mode3_timing`, `intr_2_oam_ok_timing`,
-  `stat_lyc_onoff`, `vblank_stat_intr-GS`, and `stat_irq_blocking`.
-  OAM DMA `basic/reg_read/start/timing/restart/sources-GS` and
-  CALL/JP/RET/PUSH/RST interrupt/stack timing probes that overlap DMA also pass
-  after bus arbitration fixes. In the full 12-ROM PPU acceptance group, 10 pass;
-  the remaining PPU timing tests are listed below. The full 75-ROM acceptance
-  tree is currently 64/75 on this DMG-ABC post-boot
-  runner; nine failures are other boot-model variants.
-- **Mooneye mapper ROMs:** all 28 emulator-only MBC1/MBC2/MBC5 ROMs pass,
-  including MBC1 multicart banking.
-- **Blargg pass:** the aggregate `cpu_instrs.gb`, all 11
-  `cpu_instrs/individual` ROMs, `instr_timing/instr_timing.gb`,
-  `mem_timing/mem_timing.gb`, and `mem_timing-2/mem_timing.gb` report success
-  through serial output or Blargg's memory-result protocol.
-- **Blargg HALT:** `halt_bug.gb` displays **Passed** on its LCD output. The
-  serial/status runner reaches its terminal self-loop without a result marker,
-  so this ROM must be judged from its screen output.
-- **MagenTests DMG pass:** `ppu_disabled_state.gbc` and the MBC1/3/5
-  out-of-bounds SRAM ROMs rendered the documented all-white DMG pass screen.
-- **Blargg APU pass:** DMG sound singles `01`–`08` and `11` pass. The aggregate
-  reports failures in tests `09`, `10`, and `12`.
-- **Known failures / incomplete fidelity:** Mooneye's
-  `intr_2_mode0_timing_sprites`, `lcdon_timing-GS`, and
-  `lcdon_write_timing-GS` fail. Address-specific bus phases, STAT read windows,
-  and the OAM scan lock edge pass HBlank/SCX and non-sprite mode-0/mode-3
-  probes; the remaining sprite interrupt and LCD-on timing still need finer
-  PPU edge/strobe modeling. Blargg `oam_bug.gb` awaits final DMG OAM corruption
-  validation. Blargg active-wave-RAM cases `09`, `10`, and `12` still fail
-  because channel-3 latch and CPU access strobes are not yet synchronized.
-  Both Mooneye TIMA/TMA reload-write tests and Blargg `instr_timing.gb` pass.
-- **Unverified / unsupported:** `interrupt_time.gb` requires CGB speed
-  switching and is not a DMG test.
-  Mealybug image comparisons, Blargg CGB sound, MagenTests' CGB
-  PPU/HDMA/KEY0 cases, and CGB Acid2 have not been validly run; they require
-  native CGB emulation and a model-aware runner.
-
-The optional runner is built with `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`.
-`steamgb-mooneye-runner <test.gb>` recognizes the Mooneye breakpoint/register
-protocol. `steamgb-render-rom-frame <test.gb> <frames> <output.ppm>` produces
-frames for visual comparison.
+- **Mooneye `mts-20260714-0944-31510e1`:** 75/75 acceptance, 28/28 mapper,
+  and 8/8 `misc` ROMs pass with their documented hardware profiles. This
+  includes the full 12-ROM PPU acceptance group. `manual-only`, `utils`, and
+  `madness` are separate from these result-marker suites.
+- **Acid2:** DMG and CGB frames captured after eight frames each match the
+  upstream references with zero differing pixels.
+- **Blargg:** DMG and CGB sound aggregates pass all 12 checks. CPU
+  instructions, instruction timing, and both memory timing aggregates pass.
+  `halt_bug.gb` and CGB `interrupt_time.gb` display **Passed** on the LCD.
+- **Blargg OAM corruption:** the aggregate passes all eight checks and
+  seven standalone ROMs pass. Standalone `7-timing_effect` times out:
+  its text output advances beyond cartridge RAM and overwrites its own
+  working memory. The aggregate runs that check without overflowing.
+- **MagenTests:** the CGB priority, HDMA, KEY0, LCD-off, and mapper ROMs were
+  checked visually. The LCD-off and out-of-bounds SRAM ROMs were also checked
+  on DMG.
+- **Remaining raster differences:** at the Mealybug `LD B,B` breakpoint,
+  1/24 DMG-blob and 1/31 CGB-C reference images match exactly. The core still
+  draws scanlines from a register snapshot rather than a pixel FIFO.

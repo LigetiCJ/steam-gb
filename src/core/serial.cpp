@@ -5,13 +5,14 @@
 namespace steamgb {
 namespace {
 
-constexpr std::uint16_t kCyclesPerBit = 512;
 constexpr std::uint8_t kStartBit = 0x80;
+constexpr std::uint8_t kFastClockBit = 0x02;
 constexpr std::uint8_t kInternalClockBit = 0x01;
 
 } // namespace
 
 void SerialPort::reset_post_boot(bool cgb) noexcept {
+    cgb_ = cgb;
     data_ = 0;
     control_ = static_cast<std::uint8_t>(cgb ? 0x7FU : 0x7EU);
     bits_remaining_ = 0;
@@ -25,8 +26,7 @@ std::uint8_t SerialPort::read(std::uint16_t address) const noexcept {
         return data_;
     }
     if (address == 0xFF02U) {
-        // SC bits 1-6 are unused and read high on DMG.
-        return static_cast<std::uint8_t>(0x7EU | control_);
+        return control_;
     }
     return 0xFF;
 }
@@ -44,12 +44,13 @@ void SerialPort::write(
         return;
     }
 
-    control_ = static_cast<std::uint8_t>((value & 0x81U) | 0x7EU);
+    control_ = cgb_ ? static_cast<std::uint8_t>((value & 0x83U) | 0x7CU)
+                    : static_cast<std::uint8_t>((value & 0x81U) | 0x7EU);
     if ((control_ & kStartBit) != 0) {
         bits_remaining_ = 8;
-        const auto phase = static_cast<std::uint16_t>(divider_phase & 0x01FFU);
-        cycles_to_edge_ = static_cast<std::uint16_t>(kCyclesPerBit - phase);
-        transmitted_byte_ = data_;
+        const auto period = cycles_per_bit();
+        cycles_to_edge_ = static_cast<std::uint16_t>(period - divider_phase % period);
+        transmitted_byte_ = 0;
     } else {
         bits_remaining_ = 0;
         cycles_to_edge_ = 0;
@@ -69,7 +70,7 @@ bool SerialPort::tick(std::uint32_t t_cycles) {
             complete();
             return true;
         }
-        cycles_to_edge_ = kCyclesPerBit;
+        cycles_to_edge_ = cycles_per_bit();
     }
     cycles_to_edge_ = static_cast<std::uint16_t>(cycles_to_edge_ - t_cycles);
     return false;
@@ -94,7 +95,13 @@ std::vector<std::uint8_t> SerialPort::take_output() {
     return result;
 }
 
+std::uint16_t SerialPort::cycles_per_bit() const noexcept {
+    return cgb_ && (control_ & kFastClockBit) ? 16 : 512;
+}
+
 void SerialPort::shift(bool incoming_bit) noexcept {
+    transmitted_byte_ = static_cast<std::uint8_t>(
+        (transmitted_byte_ << 1U) | (data_ >> 7U));
     data_ = static_cast<std::uint8_t>(
         (static_cast<std::uint16_t>(data_) << 1U) |
         static_cast<std::uint8_t>(incoming_bit)

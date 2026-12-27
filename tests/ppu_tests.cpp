@@ -458,6 +458,21 @@ void test_oam_mode2_to_mode3_write_window() {
           "ordinary OAM writes retain mode locks without strobe context");
 }
 
+void test_last_vblank_line_ly() {
+    steamgb::Ppu ppu;
+    (void)ppu.tick(4 + 153 * 456);
+    (void)ppu.write_register(0xFF45, 153);
+    (void)ppu.tick(3);
+    check(ppu.ly() == 153 && (ppu.read_register(0xFF41) & 7U) == 5U,
+          "LY and coincidence report line 153 for its first four dots");
+    (void)ppu.tick(1);
+    check(ppu.ly() == 0 && (ppu.read_register(0xFF41) & 7U) == 1U,
+          "LY resets before VBlank ends and clears the old coincidence");
+    (void)ppu.tick(452);
+    check(ppu.ly() == 0 && ppu.mode() == 2,
+          "visible line zero starts only after the remaining VBlank dots");
+}
+
 void test_apu_bus(steamgb::MemoryBus& bus) {
     check(bus.read8(0xFF26) == 0xF1,
           "fresh bus exposes the documented post-boot NR52 channel state");
@@ -513,6 +528,7 @@ int main() {
     steamgb::MemoryBus bus(cartridge);
     test_modes_and_access(bus);
     test_stat_read_windows();
+    test_last_vblank_line_ly();
     test_lcd_on_cpu_write_phase();
     test_oam_lock_at_visible_line_boundary();
     test_scx_hblank_timing(bus);

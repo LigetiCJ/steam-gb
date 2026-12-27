@@ -22,7 +22,9 @@ struct Sprite {
 
 } // namespace
 
-Ppu::Ppu(Model model) noexcept : model_(model) {
+Ppu::Ppu(Model model, bool cgb_compatibility_mode) noexcept
+    : model_(model),
+      cgb_compatibility_mode_(model == Model::cgb && cgb_compatibility_mode) {
     // Pan Docs docs/reference/pandocs/Power_Up_Sequence.md, lines 302-313:
     // LCDC=91, STAT=85, LY/LYC/SCY/SCX/WY/WX=00, BGP=FC. OBP0/OBP1
     // are not initialized by the DMG boot ROM; use FF deterministically.
@@ -32,6 +34,21 @@ Ppu::Ppu(Model model) noexcept : model_(model) {
     dot_ = 452;
     bg_palette_data_.fill(0xFF);
     obj_palette_data_.fill(0xFF);
+    if (cgb_compatibility_mode_) {
+        // Default CGB boot-ROM colorization for unrecognized monochrome games.
+        // Cartridge-selected and user-selected palette overrides are not modeled.
+        constexpr std::array<std::uint16_t, 4> bg{0x7FFF, 0x1BEF, 0x6180, 0};
+        constexpr std::array<std::uint16_t, 4> obj{0x7FFF, 0x421F, 0x1CF2, 0};
+        for (std::size_t i = 0; i < bg.size(); ++i) {
+            bg_palette_data_[i * 2] = static_cast<std::uint8_t>(bg[i]);
+            bg_palette_data_[i * 2 + 1] = static_cast<std::uint8_t>(bg[i] >> 8);
+            for (std::size_t palette = 0; palette < 2; ++palette) {
+                const auto offset = palette * 8 + i * 2;
+                obj_palette_data_[offset] = static_cast<std::uint8_t>(obj[i]);
+                obj_palette_data_[offset + 1] = static_cast<std::uint8_t>(obj[i] >> 8);
+            }
+        }
+    }
     clear_frame(frame_);
     clear_frame(working_frame_);
 }
@@ -167,7 +184,7 @@ std::uint8_t Ppu::read_register(std::uint16_t address) const noexcept {
     case 0xFF41: return stat_value();
     case 0xFF42: return registers_[2];
     case 0xFF43: return registers_[3];
-    case 0xFF44: return ly_;
+    case 0xFF44: return ly();
     case 0xFF45: return registers_[4];
     case 0xFF47: return bgp_;
     case 0xFF48: return obp0_;
@@ -183,7 +200,7 @@ Ppu::StatusReadContext Ppu::begin_status_read() const noexcept {
     context.dot_ = dot_;
     context.mode3_end_ = mode3_end_;
     context.mode_ = mode();
-    context.ly_ = ly_;
+    context.ly_ = ly();
     context.coincidence_ = coincidence_;
     context.lcd_enabled_ = lcd_enabled();
     return context;
@@ -218,7 +235,7 @@ std::uint8_t Ppu::read_status(
     // the NOT_IF1 read window. A deasserting comparison has settled by
     // data_phase and reads POST (the LYC stale-read test verifies this edge).
     if (context.lcd_enabled_ && lcd_enabled() &&
-        context.ly_ != ly_ && !context.coincidence_ && coincidence_) {
+        context.ly_ != ly() && !context.coincidence_ && coincidence_) {
         value = static_cast<std::uint8_t>(
             value & ~0x04U
         );
@@ -288,7 +305,7 @@ std::uint8_t Ppu::write_register(
     case 0xFF45:
         registers_[4] = value;
         if (lcd_enabled()) {
-            coincidence_ = ly_ == registers_[4];
+            coincidence_ = ly() == registers_[4];
             requests |= update_stat_line();
         }
         break;
@@ -370,6 +387,9 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             continue;
         }
         ++dot_;
+        if (ly_ == 153 && dot_ == 4) {
+            coincidence_ = registers_[4] == 0;
+        }
         if (boot_handoff_vblank_) {
             if (dot_ >= kDotsPerLine) {
                 dot_ = 0;
@@ -393,6 +413,12 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             set_mode(kStatMode0, requests);
         }
 
+        // The extra mode-2 STAT pulse at VBlank precedes IF.0 by one
+        // normal-speed M-cycle on CGB (Mooneye vblank_stat_intr-C).
+        if (model_ == Model::cgb && ly_ == kHeight - 1 &&
+            dot_ == kDotsPerLine - 4 && (registers_[1] & 0x20U) && !stat_line_) {
+            requests |= kStatRequest;
+        }
         if (dot_ >= kDotsPerLine) {
             dot_ = 0;
             ++ly_;
@@ -401,7 +427,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 // DMG also requests STAT when the mode-2 interrupt source is
                 // enabled as VBlank begins, even though STAT reports mode 1.
                 // This edge is verified by the Mooneye vblank_stat_intr test.
-                if ((registers_[1] & 0x20U) != 0) {
+                if (model_ == Model::dmg && (registers_[1] & 0x20U) != 0) {
                     requests |= kStatRequest;
                 }
                 set_mode(kStatMode1, requests);
@@ -540,7 +566,7 @@ std::uint8_t Ppu::mode() const noexcept {
 }
 
 std::uint8_t Ppu::ly() const noexcept {
-    return ly_;
+    return ly_ == 153 && dot_ >= 4 ? 0 : ly_;
 }
 
 bool Ppu::in_hblank() const noexcept {
@@ -666,8 +692,8 @@ void Ppu::render_scanline() noexcept {
         return;
     }
 
-    const bool bg_enabled = model_ == Model::cgb ||
-                            (registers_[0] & 0x01U) != 0;
+    const bool native_color = model_ == Model::cgb && !cgb_compatibility_mode_;
+    const bool bg_enabled = native_color || (registers_[0] & 0x01U) != 0;
     const bool window_enabled = bg_enabled && (registers_[0] & 0x20U) != 0 &&
                                 ly_ >= wy_ && wx_ <= 166;
     const bool unsigned_tiles = (registers_[0] & 0x10U) != 0;
@@ -705,7 +731,7 @@ void Ppu::render_scanline() noexcept {
                 map_base + (pixel_y / 8U) * 32U + pixel_x / 8U
             );
             const auto tile = vram_[0][map_offset];
-            if (model_ == Model::cgb) {
+            if (native_color) {
                 attributes = vram_[1][map_offset];
                 auto tile_x = static_cast<std::uint8_t>(pixel_x & 7U);
                 auto tile_y = static_cast<std::uint8_t>(pixel_y & 7U);
@@ -724,7 +750,8 @@ void Ppu::render_scanline() noexcept {
         if (model_ == Model::cgb) {
             write_color_pixel(
                 working_frame_, x, ly_,
-                cgb_color(bg_palette_data_, attributes & 0x07U, color)
+                cgb_color(bg_palette_data_, attributes & 0x07U,
+                          cgb_compatibility_mode_ ? palette_shade(bgp_, color) : color)
             );
         } else {
             write_pixel(working_frame_, x, ly_, palette_shade(bgp_, color));
@@ -775,7 +802,7 @@ void Ppu::render_scanline() noexcept {
             }
             const auto color = tile_pixel(tile, true, static_cast<std::uint8_t>(column),
                                           static_cast<std::uint8_t>(row),
-                                          model_ == Model::cgb
+                                          native_color
                                               ? static_cast<std::uint8_t>(
                                                     (sprite.attributes >> 3U) & 1U
                                                 )
@@ -783,8 +810,7 @@ void Ppu::render_scanline() noexcept {
             if (color == 0) {
                 continue;
             }
-            const bool cgb_oam_order = model_ == Model::cgb &&
-                                       obj_priority_mode_ == 0;
+            const bool cgb_oam_order = native_color && obj_priority_mode_ == 0;
             if (winner == nullptr ||
                 (cgb_oam_order && sprite.index < winner->index) ||
                 (!cgb_oam_order &&
@@ -797,7 +823,7 @@ void Ppu::render_scanline() noexcept {
         if (winner == nullptr) {
             continue;
         }
-        if (model_ == Model::cgb) {
+        if (native_color) {
             if ((registers_[0] & 0x01U) != 0 && bg_colors[x] != 0 &&
                 ((bg_attributes[x] & 0x80U) != 0 ||
                  (winner->attributes & 0x80U) != 0)) {
@@ -815,11 +841,14 @@ void Ppu::render_scanline() noexcept {
             if ((winner->attributes & 0x80U) != 0 && bg_colors[x] != 0) {
                 continue;
             }
-            const auto palette = (winner->attributes & 0x10U) != 0 ? obp1_ : obp0_;
-            write_pixel(
-                working_frame_, x, ly_,
-                palette_shade(palette, winner_color)
-            );
+            const bool second_palette = (winner->attributes & 0x10U) != 0;
+            const auto shade = palette_shade(second_palette ? obp1_ : obp0_, winner_color);
+            if (cgb_compatibility_mode_) {
+                write_color_pixel(working_frame_, x, ly_,
+                                  cgb_color(obj_palette_data_, second_palette, shade));
+            } else {
+                write_pixel(working_frame_, x, ly_, shade);
+            }
         }
     }
 }

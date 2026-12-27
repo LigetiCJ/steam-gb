@@ -169,6 +169,19 @@ void test_cgb_post_boot_profiles(steamgb::Cartridge& cartridge) {
     cpu.reset_cgb_compatibility(0x43);
     check(cpu.registers().b == 0x43 && cpu.registers().hl() == 0x991A,
           "CGB compatibility boot register seed selects the checksum-dependent HL");
+
+    compatibility.write8(0xFF40, 0);
+    compatibility.write8(0xFF4F, 1);
+    check(compatibility.read8(0xFF4F) == 0xFE,
+          "VBK remains in bank zero for a monochrome cartridge");
+    compatibility.write8(0x8000, 0xFF); // Color index 1.
+    compatibility.write8(0x8001, 0);
+    compatibility.write8(0xFF47, 0x08); // Remap index 1 to boot palette color 2.
+    compatibility.write8(0xFF40, 0x91);
+    compatibility.tick(456U * 145U);
+    const auto frame = compatibility.frame_rgba();
+    check(frame[0] == 0 && frame[1] == 99 && frame[2] == 198,
+          "CGB compatibility uses DMG BGP to select a boot palette color");
 }
 
 void test_wram_banking(steamgb::MemoryBus& bus) {
@@ -213,6 +226,15 @@ void test_speed_switch(steamgb::Cartridge& cartridge) {
               (normal_clock.read8(0xFF41) & 0x03U) ==
                   (double_clock.read8(0xFF41) & 0x03U),
           "PPU remains on the base clock across a speed switch");
+
+    double_clock.write8(0xFF40, 0);
+    double_clock.write8(0xC09F, 0x62);
+    double_clock.write8(0xFF46, 0xC0);
+    double_clock.tick(8 + 639);
+    check(double_clock.read8(0xFE9F) == 0xFF, "DMA owns OAM until the last CPU M-cycle");
+    double_clock.tick(1);
+    check(double_clock.read8(0xFE9F) == 0x62,
+          "double-speed OAM DMA copies all 160 bytes in 640 CPU T-cycles");
 
     steamgb::MemoryBus ordinary_stop(cartridge, steamgb::Model::cgb);
     steamgb::Cpu stopped_cpu;

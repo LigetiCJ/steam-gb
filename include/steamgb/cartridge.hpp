@@ -40,6 +40,7 @@ public:
     );
 
     [[nodiscard]] const CartridgeHeader& header() const noexcept;
+    [[nodiscard]] std::uint8_t cgb_compatibility_title_checksum() const noexcept;
     [[nodiscard]] std::uint8_t read(std::uint16_t address) const noexcept;
     void write(std::uint16_t address, std::uint8_t value) noexcept;
     void tick(std::uint32_t t_cycles) noexcept;
