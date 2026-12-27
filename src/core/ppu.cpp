@@ -38,14 +38,6 @@ std::size_t tile_row_offset(
     return static_cast<std::size_t>(tile_offset) + row * 2U;
 }
 
-struct Sprite {
-    int x{};
-    int y{};
-    std::uint8_t tile{};
-    std::uint8_t attributes{};
-    std::uint8_t index{};
-};
-
 } // namespace
 
 Ppu::Ppu(Model model, bool cgb_compatibility_mode) noexcept
@@ -316,12 +308,25 @@ std::uint8_t Ppu::write_register(
         }
         const bool now_enabled = lcd_enabled();
         dmg_obj_off_overlap_ = model_ == Model::dmg && mode_ == kStatMode3 &&
-            obj_was_enabled && (value & 2U) == 0 && dot_ + 1 == dmg_output_dot_;
+            obj_was_enabled && (value & 2U) == 0 && dmg_output_x_ != 0 &&
+            dot_ + 1 == dmg_output_dot_;
+        if (model_ == Model::dmg && mode_ == kStatMode3 && obj_was_enabled &&
+            (value & 2U) == 0 && dmg_sprite_fetch_index_ < dmg_sprite_count_) {
+            const auto& sprite = dmg_sprites_[dmg_sprite_fetch_index_];
+            if (sprite.match_dot <= dot_ && dot_ < sprite.match_dot + sprite.stall) {
+                // LCDC.1 can release the pixel clock even after the sprite
+                // fetch request has been captured.
+                release_dmg_obj_stall(sprite.match_dot + sprite.stall - dot_ - 1, dot_ + 1);
+                if (dot_ < sprite.fetch_dot) {
+                    ++dmg_sprite_fetch_index_;
+                }
+            }
+        }
         const bool bg_now_enabled = (value & 1U) != 0;
-        // On DMG the first LCD column after an LCDC.0 transition still
-        // sees the old plane gate. The change applies on the next column.
+        // In a running LCD pixel stream, the adjacent clock can still see
+        // the old DMG plane gate. The first visible clock has no overlap.
         // https://ajoneil.github.io/dmg-timing-spec/lcd-output.html
-        if (model_ == Model::dmg && mode_ == kStatMode3 &&
+        if (model_ == Model::dmg && mode_ == kStatMode3 && dmg_output_x_ != 0 &&
             bg_was_enabled != bg_now_enabled && dot_ + 1 == dmg_output_dot_) {
             dmg_bg_output_enabled_ = bg_was_enabled;
         } else {
@@ -480,7 +485,25 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             }
             continue;
         }
+        if (model_ == Model::dmg && mode_ == kStatMode2 && (dot_ & 1U) == 0) {
+            select_sprite(dmg_sprites_, dmg_sprite_count_, dot_ / 2 - 1);
+        }
         if (ly_ < kHeight && dot_ == kMode2Dots) {
+            if (model_ == Model::dmg && mode_ == kStatMode0) {
+                // Retain the coarse first-line OBJ schedule used on LCD
+                // startup, where there is no CPU-visible Mode 2 interval.
+                dmg_sprite_count_ = 0;
+                for (std::uint8_t index = 0; index < 40; ++index) {
+                    select_sprite(dmg_sprites_, dmg_sprite_count_, index);
+                }
+            }
+            set_mode(kStatMode3, requests);
+        }
+        // On DMG the fine-scroll comparator starts when the first tile
+        // reaches the shifter, several dots after STAT reports Mode 3.
+        // https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/startup-fine-scroll.html
+        constexpr auto kDmgFineScrollDot = kMode2Dots + 5;
+        if (ly_ < kHeight && dot_ == (model_ == Model::dmg ? kDmgFineScrollDot : kMode2Dots)) {
             // Fine SCX scrolling discards up to seven pixels at the start of
             // the line, extending mode 3 by the same number of dots. Each
             // selected OBJ can also stall the fetcher (Pan Docs, Rendering).
@@ -501,6 +524,9 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             dmg_window_stall_x_ = kWidth;
             mode3_end_ = static_cast<std::uint16_t>(
                 kMode3End + fine_scroll + mode3_penalty());
+            if (model_ == Model::dmg) {
+                dmg_sprite_fetch_index_ = 0;
+            }
             if (uses_dmg_palettes()) {
                 // WX=0 can match once the first BG fetch completes, before SCX
                 // gates the horizontal counter. The counter is seven pixels
@@ -509,9 +535,11 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 dmg_window_match_dot_ = dmg_output_dot_ - fine_scroll - 9;
                 dmg_output_dot_ += dmg_obj_stall_[0];
             }
-            set_mode(kStatMode3, requests);
         }
         if (model_ == Model::dmg && ly_ < kHeight) {
+            if (mode_ == kStatMode3 && dot_ >= kDmgFineScrollDot) {
+                fetch_dmg_sprite();
+            }
             if ((dot_ & 3U) == 0 && ly_ == wy_ && (registers_[0] & 0x20U) != 0) {
                 window_y_triggered_ = true;
             }
@@ -750,29 +778,36 @@ std::uint8_t Ppu::update_stat_line() noexcept {
     return rising ? kStatRequest : 0;
 }
 
+void Ppu::select_sprite(
+    ScanlineSprites& sprites, std::size_t& count, std::uint8_t index
+) const noexcept {
+    if (count == sprites.size()) {
+        return;
+    }
+    const int height = (registers_[0] & 0x04U) != 0 ? 16 : 8;
+    const auto base = static_cast<std::size_t>(index) * 4U;
+    const int top = static_cast<int>(oam_[base]) - 16;
+    if (static_cast<int>(ly_) >= top && static_cast<int>(ly_) < top + height) {
+        sprites[count++] = Sprite{
+            static_cast<int>(oam_[base + 1U]) - 8, top, oam_[base + 2U], oam_[base + 3U], index
+        };
+    }
+}
+
 std::uint16_t Ppu::mode3_penalty() noexcept {
-    if ((registers_[0] & 0x02U) == 0) {
+    if (model_ == Model::cgb && (registers_[0] & 0x02U) == 0) {
         return 0;
     }
 
-    const int height = (registers_[0] & 0x04U) != 0 ? 16 : 8;
-    std::array<Sprite, 10> selected{};
-    std::size_t selected_count = 0;
-    for (std::uint8_t index = 0;
-         index < 40 && selected_count < selected.size(); ++index) {
-        const auto base = static_cast<std::size_t>(index) * 4U;
-        const int top = static_cast<int>(oam_[base]) - 16;
-        if (static_cast<int>(ly_) >= top &&
-            static_cast<int>(ly_) < top + height) {
-            selected[selected_count++] = Sprite{
-                static_cast<int>(oam_[base + 1U]) - 8,
-                top,
-                oam_[base + 2U],
-                oam_[base + 3U],
-                index
-            };
+    ScanlineSprites cgb_sprites{};
+    std::size_t cgb_count = 0;
+    if (model_ == Model::cgb) {
+        for (std::uint8_t index = 0; index < 40 && cgb_count < cgb_sprites.size(); ++index) {
+            select_sprite(cgb_sprites, cgb_count, index);
         }
     }
+    auto& selected = model_ == Model::dmg ? dmg_sprites_ : cgb_sprites;
+    const auto selected_count = model_ == Model::dmg ? dmg_sprite_count_ : cgb_count;
 
     // OBJ fetches are scheduled left-to-right, with OAM index as the tie
     // breaker. Multiple objects in the same BG tile do not each pay the
@@ -790,7 +825,7 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
     int previous_tile = -1;
     std::uint16_t penalty = 0;
     for (std::size_t index = 0; index < selected_count; ++index) {
-        const auto& sprite = selected[index];
+        auto& sprite = selected[index];
         const int oam_x = sprite.x + 8;
         if (oam_x >= 168) {
             continue;
@@ -804,6 +839,13 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
             previous_tile = tile;
         }
         const auto stall = static_cast<std::uint8_t>(6 + wait_dots);
+        if (model_ == Model::dmg) {
+            // Sprite matching happens in the eight-pixel prelude to LCD
+            // output. Fetching waits for the BG fetcher's drain phase.
+            sprite.match_dot = kMode2Dots + 7 + oam_x + (scx & 7) + penalty;
+            sprite.fetch_dot = sprite.match_dot - 1 + wait_dots;
+            sprite.stall = stall;
+        }
         penalty += stall;
         // OBJ matching uses the OAM X coordinate, eight columns ahead
         // of LCD output, while the next BG tile is being fetched.
@@ -822,6 +864,89 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
         }
     }
     return penalty;
+}
+
+void Ppu::fetch_dmg_sprite() noexcept {
+    for (; dmg_sprite_fetch_index_ < dmg_sprite_count_; ++dmg_sprite_fetch_index_) {
+        auto& sprite = dmg_sprites_[dmg_sprite_fetch_index_];
+        if (sprite.fetch_dot == 0) {
+            return;
+        }
+        const auto trigger_dot = std::min(sprite.match_dot, sprite.fetch_dot);
+        if (dot_ == trigger_dot && (registers_[0] & 2U) == 0) {
+            release_dmg_obj_stall(sprite.stall, dot_);
+            continue;
+        }
+        if (dot_ < sprite.fetch_dot) {
+            return;
+        }
+        const auto phase = dot_ - sprite.fetch_dot;
+        if (phase == 0) {
+            const auto base = static_cast<std::size_t>(sprite.index) * 4U;
+            sprite.tile = oam_[base + 2U];
+            sprite.attributes = oam_[base + 3U];
+            return;
+        }
+        // At the right edge, the rounded Mode 3 boundary can coincide
+        // with the last OBJ read.
+        const bool read_high = dot_ == std::min<int>(sprite.fetch_dot + 6, mode3_end_);
+        if (phase != 3 && !read_high) {
+            return;
+        }
+        // Mode 2 decided visibility. During each VRAM read, LCDC.2 selects
+        // address bit 4 from either the OAM tile index or the flipped row.
+        // https://ajoneil.github.io/dmg-timing-spec/sprite-pipeline/lcdc-paths.html
+        auto row = static_cast<std::uint8_t>(ly_ - sprite.y);
+        if ((sprite.attributes & 0x40U) != 0) {
+            row ^= 15U;
+        }
+        const auto tile = (registers_[0] & 4U) != 0
+            ? static_cast<std::uint8_t>((sprite.tile & 0xFEU) | (row >> 3U))
+            : sprite.tile;
+        const auto offset = tile_row_offset(tile, true, row & 7U);
+        if (!read_high) {
+            sprite.low_plane = vram_[0][offset];
+            return;
+        }
+        sprite.high_plane = vram_[0][offset + 1U];
+        // Stacked sprites can begin the next six-dot fetch on this dot.
+    }
+}
+
+void Ppu::release_dmg_obj_stall(std::uint8_t dots, std::uint16_t next_dot) noexcept {
+    if (dots == 0) {
+        return;
+    }
+    auto& sprite = dmg_sprites_[dmg_sprite_fetch_index_];
+    sprite.stall -= dots;
+    mode3_end_ -= dots;
+    const auto x = std::max(0, sprite.x);
+    if (sprite.x >= 0) {
+        dmg_obj_stall_[x] -= dots;
+    }
+    if (dmg_output_x_ == static_cast<std::size_t>(x)) {
+        dmg_output_dot_ = std::max<int>(next_dot, dmg_output_dot_ - dots);
+    }
+    if (dmg_window_x_ == sprite.x + 8 || (sprite.x < 0 && dmg_window_x_ == 0)) {
+        dmg_window_match_dot_ = std::max<int>(next_dot, dmg_window_match_dot_ - dots);
+    }
+    auto& bg = bg_fetch_;
+    const auto column = (sprite.x + 8 + bg.fine_scroll) / 8U;
+    if (column < bg.obj_stall.size()) {
+        const auto bg_dots = std::min(bg.obj_stall[column], dots);
+        bg.obj_stall[column] -= bg_dots;
+        if (bg.stage == BgFetch::Stage::map && bg.next_dot > dot_ &&
+            (bg.left + bg.fine_scroll) / 8 == static_cast<int>(column + 1)) {
+            bg.next_dot = std::max<int>(next_dot, bg.next_dot - bg_dots);
+        }
+    }
+    for (auto i = dmg_sprite_fetch_index_ + 1; i < dmg_sprite_count_; ++i) {
+        auto& later = dmg_sprites_[i];
+        if (later.fetch_dot != 0) {
+            later.fetch_dot = std::max<int>(next_dot, later.fetch_dot - dots);
+            later.match_dot = std::max<int>(next_dot, later.match_dot - dots);
+        }
+    }
 }
 
 void Ppu::fetch_bg() noexcept {
@@ -960,7 +1085,9 @@ void Ppu::tick_dmg_window() noexcept {
 void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
     mode_ = mode;
     if (uses_dmg_palettes() && mode == kStatMode2) {
-        if (model_ != Model::dmg) {
+        if (model_ == Model::dmg) {
+            dmg_sprite_count_ = 0;
+        } else {
             window_y_triggered_ = window_y_triggered_ || ly_ == wy_;
         }
         dmg_output_x_ = 0;
@@ -981,7 +1108,7 @@ void Ppu::sample_dmg_palettes() noexcept {
     dmg_pixel_bg_enabled_[dmg_output_x_] = dmg_bg_output_enabled_;
     dmg_bg_output_enabled_ = (registers_[0] & 1U) != 0;
     // OBJ enable gates the pixel mux independently of the sprite fetch.
-    // On DMG, a falling enable takes effect after the next column.
+    // A falling DMG enable can overlap an already scheduled output clock.
     dmg_pixel_obj_enabled_[dmg_output_x_] = (registers_[0] & 2U) != 0 || dmg_obj_off_overlap_;
     dmg_obj_off_overlap_ = false;
     bgp_output_ = bgp_;
@@ -1088,21 +1215,15 @@ void Ppu::render_scanline() noexcept {
     }
 
     const int height = (registers_[0] & 0x04U) != 0 ? 16 : 8;
-    std::array<Sprite, 10> selected{};
-    std::size_t selected_count = 0;
-    for (std::uint8_t index = 0; index < 40 && selected_count < selected.size(); ++index) {
-        const auto base = static_cast<std::size_t>(index) * 4U;
-        const int top = static_cast<int>(oam_[base]) - 16;
-        if (static_cast<int>(ly_) >= top && static_cast<int>(ly_) < top + height) {
-            selected[selected_count++] = Sprite{
-                static_cast<int>(oam_[base + 1U]) - 8,
-                top,
-                oam_[base + 2U],
-                oam_[base + 3U],
-                index
-            };
+    ScanlineSprites cgb_sprites{};
+    std::size_t cgb_count = 0;
+    if (model_ == Model::cgb) {
+        for (std::uint8_t index = 0; index < 40 && cgb_count < cgb_sprites.size(); ++index) {
+            select_sprite(cgb_sprites, cgb_count, index);
         }
     }
+    const auto& selected = model_ == Model::dmg ? dmg_sprites_ : cgb_sprites;
+    const auto selected_count = model_ == Model::dmg ? dmg_sprite_fetch_index_ : cgb_count;
 
     for (std::size_t x = 0; x < kWidth; ++x) {
         if (!native_color && !(x < dmg_output_x_
@@ -1126,7 +1247,10 @@ void Ppu::render_scanline() noexcept {
                 tile = static_cast<std::uint8_t>(tile + row / 8);
                 row %= 8;
             }
-            const auto color = tile_pixel(tile, true, static_cast<std::uint8_t>(column),
+            const auto color = model_ == Model::dmg
+                ? static_cast<std::uint8_t>(((sprite.low_plane >> (7 - column)) & 1U) |
+                                            (((sprite.high_plane >> (7 - column)) & 1U) << 1U))
+                : tile_pixel(tile, true, static_cast<std::uint8_t>(column),
                                           static_cast<std::uint8_t>(row),
                                           native_color
                                               ? static_cast<std::uint8_t>(

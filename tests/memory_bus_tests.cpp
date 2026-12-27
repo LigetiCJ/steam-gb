@@ -168,9 +168,9 @@ void test_ppu_cpu_access_phases(steamgb::Cartridge& cartridge) {
 
     steamgb::MemoryBus write_bus(cartridge);
     write_bus.tick(4);  // Finish the post-boot handoff at line 0, dot 0.
-    write_bus.tick(77); // Leave three T-cycles before the mode-2 boundary.
-    write_bus.write8_cycle(0xFF43, 3); // SCX write samples at T4F, after dot 80.
-    write_bus.tick(171);
+    write_bus.tick(82); // Leave three T-cycles before the startup SCX sample.
+    write_bus.write8_cycle(0xFF43, 3); // The T4F write reaches the PPU after dot 85.
+    write_bus.tick(166);
     check((write_bus.read8(0xFF41) & 0x03U) == 0,
           "video-register write is committed at its T4F phase");
 }

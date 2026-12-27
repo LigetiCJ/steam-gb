@@ -535,6 +535,21 @@ void test_dmg_object_gate_during_pixel_output() {
           "LCDC.1 gates fetched sprite pixels after the DMG falling-edge overlap");
 }
 
+void test_dmg_object_size_at_scan_and_fetch() {
+    steamgb::Ppu ppu;
+    ppu.cpu_write_oam(0xFE00, 16);
+    ppu.cpu_write_oam(0xFE01, 16);
+    ppu.cpu_write_vram(0x8001, 0xFF); // Even tile: high plane only.
+    ppu.cpu_write_vram(0x8010, 0xFF); // Odd tile: low plane only.
+    (void)ppu.write_register(0xFF48, 0xE4);
+    (void)ppu.write_register(0xFF40, 0x96); // Select 8x16 objects during scan.
+    (void)ppu.tick(4 + 8 * 456 + 111);      // Row 8, after the odd tile's low read.
+    (void)ppu.write_register(0xFF40, 0x92);  // The high read now uses the even tile.
+    (void)ppu.tick(136 * 456 - 111);
+    check(ppu.frame_rgba()[(8 * steamgb::Ppu::kWidth + 8) * 4] == 0,
+          "OBJ_SIZE changes the tile address between bitplanes without undoing the OAM match");
+}
+
 void test_window_and_sprite_rendering(steamgb::MemoryBus& bus) {
     bus.write8(0xFF40, 0);
     bus.write8(0x8000, 0x00); // BG tile 0 is color 0.
@@ -748,6 +763,7 @@ int main() {
     test_cgb_background_fetch_attributes();
     test_dmg_background_gate_during_pixel_output();
     test_dmg_object_gate_during_pixel_output();
+    test_dmg_object_size_at_scan_and_fetch();
     test_window_and_sprite_rendering(bus);
     test_obj_mode3_penalties(cartridge);
     test_oam_mode2_to_mode3_write_window();

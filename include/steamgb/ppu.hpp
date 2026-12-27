@@ -127,6 +127,20 @@ private:
         DmgPalette palette;
     };
 
+    struct Sprite {
+        int x{};
+        int y{};
+        std::uint8_t tile{};
+        std::uint8_t attributes{};
+        std::uint8_t index{};
+        std::uint8_t stall{};
+        std::uint16_t match_dot{};
+        std::uint16_t fetch_dot{};
+        std::uint8_t low_plane{};
+        std::uint8_t high_plane{};
+    };
+    using ScanlineSprites = std::array<Sprite, 10>;
+
     std::array<std::array<std::uint8_t, 0x2000>, 2> vram_{};
     std::array<std::uint8_t, 0x40> bg_palette_data_{};
     std::array<std::uint8_t, 0x40> obj_palette_data_{};
@@ -156,6 +170,9 @@ private:
     std::array<bool, kWidth> dmg_pixel_obj_enabled_{};
     std::array<DmgPixel, kWidth> dmg_pixels_{};
     std::array<std::uint8_t, kWidth> dmg_obj_stall_{};
+    ScanlineSprites dmg_sprites_{};
+    std::size_t dmg_sprite_count_{};
+    std::size_t dmg_sprite_fetch_index_{};
     struct BgFetch {
         enum class Stage : std::uint8_t { map, low, high };
 
@@ -193,6 +210,10 @@ private:
     [[nodiscard]] std::uint8_t update_stat_line() noexcept;
     [[nodiscard]] bool cpu_oam_read_locked() const noexcept;
     [[nodiscard]] std::uint16_t mode3_penalty() noexcept;
+    void select_sprite(ScanlineSprites& sprites, std::size_t& count,
+                       std::uint8_t index) const noexcept;
+    void fetch_dmg_sprite() noexcept;
+    void release_dmg_obj_stall(std::uint8_t dots, std::uint16_t next_dot) noexcept;
     void fetch_bg() noexcept;
     void tick_dmg_window() noexcept;
     void start_dmg_window(std::uint8_t wx, std::uint16_t delay) noexcept;
