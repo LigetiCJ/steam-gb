@@ -124,7 +124,7 @@ std::uint32_t Cpu::step(CpuBus& bus) {
             }
             if (y == 2) { // STOP and its padding byte
                 (void)fetch8(bus);
-                stopped_ = true;
+                stopped_ = !bus.handle_stop();
                 break;
             }
             if (y == 3) {
@@ -433,8 +433,9 @@ bool Cpu::stopped() const noexcept { return stopped_; }
 bool Cpu::locked() const noexcept { return locked_; }
 
 void Cpu::cycle(CpuBus& bus) {
+    bus.set_cpu_halted(halted_);
     bus.tick(4);
-    step_cycles_ += 4;
+    step_cycles_ += 4U + bus.take_stall_cycles();
 }
 
 std::uint8_t Cpu::read_bus(CpuBus& bus, std::uint16_t address) {

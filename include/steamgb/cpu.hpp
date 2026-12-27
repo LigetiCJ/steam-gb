@@ -10,6 +10,12 @@ public:
     [[nodiscard]] virtual std::uint8_t read8(std::uint16_t address) = 0;
     virtual void write8(std::uint16_t address, std::uint8_t value) = 0;
     virtual void tick(std::uint32_t t_cycles) = 0;
+    /// Apply STOP's model-specific action. Returns true when STOP was consumed
+    /// by a speed switch rather than entering the stopped state.
+    [[nodiscard]] virtual bool handle_stop() { return false; }
+    /// CPU time spent waiting during the most recent tick, e.g. for CGB DMA.
+    [[nodiscard]] virtual std::uint32_t take_stall_cycles() { return 0; }
+    virtual void set_cpu_halted(bool) {}
 };
 
 struct CpuRegisters {

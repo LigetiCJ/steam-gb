@@ -10,6 +10,10 @@ constexpr std::uint16_t kTmaAddress = 0xFF06;
 constexpr std::uint16_t kTacAddress = 0xFF07;
 constexpr std::uint16_t kIfAddress = 0xFF0F;
 constexpr std::uint16_t kDmaAddress = 0xFF46;
+constexpr std::uint16_t kKey1Address = 0xFF4D;
+constexpr std::uint16_t kHdma1Address = 0xFF51;
+constexpr std::uint16_t kHdma5Address = 0xFF55;
+constexpr std::uint16_t kSvbkAddress = 0xFF70;
 constexpr std::uint8_t kVblankInterruptMask = 0x01;
 constexpr std::uint8_t kStatInterruptMask = 0x02;
 
@@ -58,10 +62,10 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
         return ppu_.cpu_read_vram(address);
     }
     if (address >= 0xC000U && address <= 0xDFFFU) {
-        return wram_[address - 0xC000U];
+        return wram_read(address);
     }
     if (address >= 0xE000U && address <= 0xFDFFU) {
-        return wram_[address - 0xE000U];
+        return wram_read(static_cast<std::uint16_t>(address - 0x2000U));
     }
     if (address >= 0xFE00U && address <= 0xFE9FU) {
         return ppu_.cpu_read_oam(address);
@@ -110,6 +114,28 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
     if (address == 0xFF4FU || (address >= 0xFF68U && address <= 0xFF6CU)) {
         return model_ == Model::cgb ? ppu_.read_cgb_register(address) : 0xFFU;
     }
+    if (address == kKey1Address) {
+        return model_ == Model::cgb
+            ? static_cast<std::uint8_t>(0x7EU | (double_speed_ ? 0x80U : 0U) |
+                                        (speed_prepare_ ? 0x01U : 0U))
+            : 0xFFU;
+    }
+    if (address == kSvbkAddress) {
+        return model_ == Model::cgb
+            ? static_cast<std::uint8_t>(0xF8U | wram_bank_)
+            : 0xFFU;
+    }
+    if (model_ == Model::cgb && address >= kHdma1Address &&
+        address <= kHdma5Address) {
+        switch (address) {
+        case 0xFF51: return hdma_source_high_;
+        case 0xFF52: return static_cast<std::uint8_t>(0x0FU | hdma_source_low_);
+        case 0xFF53: return static_cast<std::uint8_t>(0xE0U | hdma_destination_high_);
+        case 0xFF54: return static_cast<std::uint8_t>(0x0FU | hdma_destination_low_);
+        case 0xFF55: return read_hdma_status();
+        default: break;
+        }
+    }
     if (address >= 0xFF4CU && address <= 0xFF7FU) {
         return 0xFF;
     }
@@ -135,11 +161,11 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         return;
     }
     if (address >= 0xC000U && address <= 0xDFFFU) {
-        wram_[address - 0xC000U] = value;
+        wram_write(address, value);
         return;
     }
     if (address >= 0xE000U && address <= 0xFDFFU) {
-        wram_[address - 0xE000U] = value;
+        wram_write(static_cast<std::uint16_t>(address - 0x2000U), value);
         return;
     }
     if (address >= 0xFE00U && address <= 0xFE9FU) {
@@ -220,6 +246,66 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         dma_startup_cycles_ = 8;
         return;
     }
+    if (address == kKey1Address) {
+        if (model_ == Model::cgb) {
+            speed_prepare_ = (value & 0x01U) != 0;
+        }
+        return;
+    }
+    if (address == kSvbkAddress) {
+        if (model_ == Model::cgb) {
+            wram_bank_ = value & 0x07U;
+        }
+        return;
+    }
+    if (model_ == Model::cgb && address >= kHdma1Address &&
+        address <= kHdma5Address) {
+        switch (address) {
+        case 0xFF51:
+            if (!hdma_active_) hdma_source_high_ = value;
+            break;
+        case 0xFF52:
+            if (!hdma_active_) hdma_source_low_ = value & 0xF0U;
+            break;
+        case 0xFF53:
+            if (!hdma_active_) hdma_destination_high_ = value & 0x1FU;
+            break;
+        case 0xFF54:
+            if (!hdma_active_) hdma_destination_low_ = value & 0xF0U;
+            break;
+        case 0xFF55:
+            if (hdma_active_) {
+                if (hdma_hblank_ && (value & 0x80U) == 0) {
+                    hdma_active_ = false;
+                    hdma_block_active_ = false;
+                }
+                break;
+            }
+            hdma_source_ = static_cast<std::uint16_t>(
+                (static_cast<std::uint16_t>(hdma_source_high_) << 8U) |
+                hdma_source_low_);
+            hdma_destination_ = static_cast<std::uint16_t>(
+                0x8000U |
+                ((static_cast<std::uint16_t>(hdma_destination_high_) << 8U |
+                  hdma_destination_low_) & 0x1FF0U));
+            hdma_blocks_remaining_ = static_cast<std::uint8_t>((value & 0x7FU) + 1U);
+            hdma_hblank_ = (value & 0x80U) != 0 &&
+                (ppu_.read_register(0xFF40U) & 0x80U) != 0;
+            hdma_active_ = true;
+            hdma_vram_bank_ = static_cast<std::uint8_t>(
+                ppu_.read_cgb_register(0xFF4FU) & 0x01U);
+            hdma_bytes_in_block_ = 0;
+            hdma_dot_phase_ = 0;
+            hdma_block_active_ = !hdma_hblank_;
+            if (hdma_hblank_ && ppu_.in_hblank()) {
+                start_hdma_block();
+            }
+            break;
+        default:
+            break;
+        }
+        return;
+    }
     if ((address >= 0xFF40U && address <= 0xFF45U) ||
         (address >= 0xFF47U && address <= 0xFF4BU)) {
         const auto requests = ppu_.write_register(address, value);
@@ -255,36 +341,37 @@ void MemoryBus::tick(std::uint32_t t_cycles) {
     // CPU bus writes precede their four-T-cycle advance. Keep the reload-cycle
     // indication available to the next bus operation, then expire it here.
     timer_reload_cycle_ = false;
-    cartridge_.tick(t_cycles);
-    apu_.tick(t_cycles);
-    if (serial_.tick(t_cycles)) {
-        request_interrupt(Interrupt::serial);
-    }
-    const auto ppu_requests = ppu_.tick(t_cycles);
-    if ((ppu_requests & kVblankInterruptMask) != 0) {
-        request_interrupt(Interrupt::vblank);
-    }
-    if ((ppu_requests & kStatInterruptMask) != 0) {
-        request_interrupt(Interrupt::lcd_stat);
-    }
+    stall_cycles_ = 0;
     for (std::uint32_t cycle = 0; cycle < t_cycles; ++cycle) {
-        if (timer_reload_delay_ != 0) {
-            --timer_reload_delay_;
-            if (timer_reload_delay_ == 0) {
-                timer_counter_ = timer_modulo_;
-                request_interrupt(Interrupt::timer);
-                timer_reload_cycle_ = true;
-            }
-        }
-
-        const bool previous_input = timer_input();
-        ++divider_counter_;
-        update_timer_input(previous_input);
-        if (timer_tima_write_window_ != 0) {
-            --timer_tima_write_window_;
-        }
-        tick_oam_dma();
+        tick_cpu_cycle();
     }
+    while (hdma_block_active_) {
+        tick_cpu_cycle();
+        ++stall_cycles_;
+    }
+}
+
+bool MemoryBus::handle_stop() {
+    if (model_ != Model::cgb || !speed_prepare_) {
+        return false;
+    }
+    const bool previous_input = timer_input();
+    divider_counter_ = 0;
+    update_timer_input(previous_input);
+    double_speed_ = !double_speed_;
+    speed_prepare_ = false;
+    speed_phase_ = false;
+    return true;
+}
+
+std::uint32_t MemoryBus::take_stall_cycles() {
+    const auto cycles = stall_cycles_;
+    stall_cycles_ = 0;
+    return cycles;
+}
+
+void MemoryBus::set_cpu_halted(bool halted) {
+    cpu_halted_ = halted;
 }
 
 std::span<const std::uint8_t> MemoryBus::frame_rgba() const noexcept {
@@ -457,12 +544,146 @@ std::uint8_t MemoryBus::dma_read(std::uint16_t address) const noexcept {
         return ppu_.dma_read_vram(address);
     }
     if (address >= 0xC000U && address <= 0xDFFFU) {
-        return wram_[address - 0xC000U];
+        return wram_read(address);
     }
     if (address >= 0xE000U && address <= 0xFDFFU) {
-        return wram_[address - 0xE000U];
+        return wram_read(static_cast<std::uint16_t>(address - 0x2000U));
     }
     return 0xFF;
+}
+
+void MemoryBus::tick_cpu_cycle() {
+    if (timer_reload_delay_ != 0) {
+        --timer_reload_delay_;
+        if (timer_reload_delay_ == 0) {
+            timer_counter_ = timer_modulo_;
+            request_interrupt(Interrupt::timer);
+            timer_reload_cycle_ = true;
+        }
+    }
+
+    const bool previous_input = timer_input();
+    ++divider_counter_;
+    update_timer_input(previous_input);
+    if (timer_tima_write_window_ != 0) {
+        --timer_tima_write_window_;
+    }
+    if (serial_.tick(1)) {
+        request_interrupt(Interrupt::serial);
+    }
+
+    if (!double_speed_) {
+        tick_base_cycle();
+        return;
+    }
+    speed_phase_ = !speed_phase_;
+    if (!speed_phase_) {
+        tick_base_cycle();
+    }
+}
+
+void MemoryBus::tick_base_cycle() {
+    cartridge_.tick(1);
+    apu_.tick(1);
+    const auto previous_mode = ppu_.mode();
+    const auto ppu_requests = ppu_.tick(1);
+    if ((ppu_requests & kVblankInterruptMask) != 0) {
+        request_interrupt(Interrupt::vblank);
+    }
+    if ((ppu_requests & kStatInterruptMask) != 0) {
+        request_interrupt(Interrupt::lcd_stat);
+    }
+    const auto current_mode = ppu_.mode();
+    if (hdma_active_ && hdma_hblank_ && !cpu_halted_ &&
+        (ppu_.read_register(0xFF40U) & 0x80U) != 0 &&
+        previous_mode != 0 && current_mode == 0) {
+        start_hdma_block();
+    }
+    tick_oam_dma();
+    tick_hdma();
+}
+
+void MemoryBus::tick_hdma() noexcept {
+    if (!hdma_block_active_) {
+        return;
+    }
+    hdma_dot_phase_ = static_cast<std::uint8_t>(hdma_dot_phase_ + 1U);
+    if (hdma_dot_phase_ < 2U) {
+        return;
+    }
+    hdma_dot_phase_ = 0;
+    transfer_hdma_byte();
+}
+
+void MemoryBus::start_hdma_block() noexcept {
+    if (!hdma_active_ || hdma_block_active_ || cpu_halted_) {
+        return;
+    }
+    hdma_block_active_ = true;
+    hdma_bytes_in_block_ = 0;
+    hdma_dot_phase_ = 0;
+}
+
+void MemoryBus::transfer_hdma_byte() noexcept {
+    const auto value = dma_read(hdma_source_);
+    ppu_.dma_write_vram(hdma_vram_bank_, hdma_destination_, value);
+    hdma_source_ = static_cast<std::uint16_t>(hdma_source_ + 1U);
+    hdma_destination_ = static_cast<std::uint16_t>(
+        0x8000U | ((hdma_destination_ + 1U) & 0x1FFFU));
+    ++hdma_bytes_in_block_;
+    if (hdma_bytes_in_block_ == 16U) {
+        finish_hdma_block();
+    }
+}
+
+void MemoryBus::finish_hdma_block() noexcept {
+    hdma_block_active_ = false;
+    if (hdma_blocks_remaining_ != 0) {
+        --hdma_blocks_remaining_;
+    }
+    hdma_source_high_ = static_cast<std::uint8_t>(hdma_source_ >> 8U);
+    hdma_source_low_ = static_cast<std::uint8_t>(hdma_source_ & 0xF0U);
+    const auto destination = static_cast<std::uint16_t>(hdma_destination_ - 0x8000U);
+    hdma_destination_high_ = static_cast<std::uint8_t>((destination >> 8U) & 0x1FU);
+    hdma_destination_low_ = static_cast<std::uint8_t>(destination & 0xF0U);
+    if (hdma_blocks_remaining_ == 0) {
+        hdma_active_ = false;
+        hdma_hblank_ = false;
+    } else if (!hdma_hblank_) {
+        start_hdma_block();
+    }
+}
+
+std::uint8_t MemoryBus::read_hdma_status() const noexcept {
+    const auto remaining = hdma_blocks_remaining_ == 0
+        ? 0x7FU : static_cast<unsigned>(hdma_blocks_remaining_ - 1U);
+    return static_cast<std::uint8_t>(
+        (hdma_active_ ? 0U : 0x80U) | (remaining & 0x7FU));
+}
+
+std::uint8_t MemoryBus::wram_read(std::uint16_t address) const noexcept {
+    if (address < 0xC000U || address > 0xDFFFU) {
+        return 0xFF;
+    }
+    const auto offset = static_cast<std::size_t>(address & 0x0FFFU);
+    if (address < 0xD000U || model_ != Model::cgb) {
+        return wram_[0][offset];
+    }
+    const auto bank = wram_bank_ == 0 ? 1U : wram_bank_;
+    return wram_[bank][offset];
+}
+
+void MemoryBus::wram_write(std::uint16_t address, std::uint8_t value) noexcept {
+    if (address < 0xC000U || address > 0xDFFFU) {
+        return;
+    }
+    const auto offset = static_cast<std::size_t>(address & 0x0FFFU);
+    if (address < 0xD000U || model_ != Model::cgb) {
+        wram_[0][offset] = value;
+    } else {
+        const auto bank = wram_bank_ == 0 ? 1U : wram_bank_;
+        wram_[bank][offset] = value;
+    }
 }
 
 void MemoryBus::tick_oam_dma() noexcept {

@@ -16,9 +16,8 @@ namespace steamgb {
 /// A model-selectable memory map implementing the CPU's CpuBus interface.
 ///
 /// The bus does not own its cartridge; it must outlive this object. It
-/// integrates the first-pass PPU/APU/serial port and basic OAM DMA. CGB model
-/// selection currently enables CGB rendering registers only; HDMA, WRAM
-/// banking, double speed, boot ROM behavior, and native CGB APU differences
+/// integrates the PPU/APU/serial port, OAM DMA, and the implemented CGB
+/// memory/timing features. Boot ROM behavior and native CGB APU differences
 /// are not modeled.
 class MemoryBus final : public CpuBus {
 public:
@@ -46,6 +45,9 @@ public:
     [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
     void write8(std::uint16_t address, std::uint8_t value) override;
     void tick(std::uint32_t t_cycles) override;
+    [[nodiscard]] bool handle_stop() override;
+    [[nodiscard]] std::uint32_t take_stall_cycles() override;
+    void set_cpu_halted(bool halted) override;
     [[nodiscard]] std::span<const std::uint8_t> frame_rgba() const noexcept;
     [[nodiscard]] bool consume_frame_ready() noexcept;
     [[nodiscard]] std::vector<Apu::StereoSample> take_audio_samples();
@@ -67,7 +69,7 @@ private:
     Ppu ppu_;
     Apu apu_{};
     SerialPort serial_{};
-    std::array<std::uint8_t, 0x2000> wram_{};
+    std::array<std::array<std::uint8_t, 0x1000>, 8> wram_{};
     std::array<std::uint8_t, 0x80> io_{};
     std::array<std::uint8_t, 0x7F> hram_{};
     std::uint8_t interrupt_flags_{};
@@ -81,6 +83,25 @@ private:
     std::uint8_t timer_reload_delay_{};
     std::uint8_t timer_tima_write_window_{};
     bool timer_reload_cycle_{};
+    std::uint8_t wram_bank_{1};
+    bool double_speed_{};
+    bool speed_prepare_{};
+    bool speed_phase_{};
+    std::uint8_t hdma_source_high_{};
+    std::uint8_t hdma_source_low_{};
+    std::uint8_t hdma_destination_high_{};
+    std::uint8_t hdma_destination_low_{};
+    std::uint16_t hdma_source_{};
+    std::uint16_t hdma_destination_{0x8000};
+    std::uint8_t hdma_blocks_remaining_{};
+    std::uint8_t hdma_bytes_in_block_{};
+    std::uint8_t hdma_dot_phase_{};
+    std::uint8_t hdma_vram_bank_{};
+    std::uint32_t stall_cycles_{};
+    bool hdma_active_{};
+    bool hdma_hblank_{};
+    bool hdma_block_active_{};
+    bool cpu_halted_{};
     std::uint16_t dma_source_{};
     std::uint16_t dma_pending_source_{};
     std::uint16_t dma_cycles_{};
@@ -97,6 +118,15 @@ private:
     [[nodiscard]] bool dma_blocks_cpu_address(std::uint16_t address) const noexcept;
     [[nodiscard]] std::uint8_t dma_read(std::uint16_t address) const noexcept;
     void tick_oam_dma() noexcept;
+    void tick_cpu_cycle();
+    void tick_base_cycle();
+    void tick_hdma() noexcept;
+    void start_hdma_block() noexcept;
+    void transfer_hdma_byte() noexcept;
+    void finish_hdma_block() noexcept;
+    [[nodiscard]] std::uint8_t read_hdma_status() const noexcept;
+    [[nodiscard]] std::uint8_t wram_read(std::uint16_t address) const noexcept;
+    void wram_write(std::uint16_t address, std::uint8_t value) noexcept;
 };
 
 } // namespace steamgb

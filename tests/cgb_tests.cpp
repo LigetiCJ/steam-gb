@@ -21,6 +21,8 @@ std::filesystem::path make_rom() {
     const auto path = std::filesystem::temp_directory_path() /
                       "steamgb-cgb-test.gb";
     std::vector<std::uint8_t> rom(0x8000U, 0);
+    rom[0x0100] = 0x10; // STOP plus padding for the speed-switch test.
+    rom[0x0101] = 0x00;
     rom[0x147] = 0;
     rom[0x148] = 0;
     rom[0x149] = 0;
@@ -101,12 +103,124 @@ void test_cgb_attributes_and_rgb_rendering(steamgb::MemoryBus& bus) {
 void test_dmg_register_isolation(steamgb::Cartridge& cartridge) {
     steamgb::MemoryBus dmg(cartridge);
     check(dmg.read8(0xFF4F) == 0xFF && dmg.read8(0xFF68) == 0xFF &&
-              dmg.read8(0xFF6C) == 0xFF,
+              dmg.read8(0xFF6C) == 0xFF && dmg.read8(0xFF4D) == 0xFF &&
+              dmg.read8(0xFF70) == 0xFF && dmg.read8(0xFF55) == 0xFF,
           "CGB-only registers remain unavailable in the DMG model");
     dmg.write8(0xFF4F, 1);
     dmg.write8(0x8000, 0x56);
     check(dmg.read8(0x8000) == 0x56,
           "DMG VRAM mapping is unchanged by CGB register writes");
+}
+
+void test_wram_banking(steamgb::MemoryBus& bus) {
+    bus.write8(0xC123, 0x11);
+    bus.write8(0xD123, 0x21);
+    bus.write8(0xFF70, 2);
+    bus.write8(0xD123, 0x22);
+    check(bus.read8(0xC123) == 0x11,
+          "CGB WRAM bank zero remains fixed in the C000 window");
+    check(bus.read8(0xD123) == 0x22 &&
+              bus.read8(0xF123) == 0x22,
+          "SVBK selects the D000 bank and its echo");
+    bus.write8(0xFF70, 0);
+    check(bus.read8(0xFF70) == 0xF8 && bus.read8(0xD123) == 0x21,
+          "SVBK zero reads back as zero while selecting bank one");
+}
+
+void test_speed_switch(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge, steamgb::Model::cgb);
+    steamgb::Cpu cpu;
+    cpu.reset_cgb();
+    bus.write8(0xFF4D, 1);
+    check(bus.read8(0xFF4D) == 0x7F,
+          "KEY1 exposes the prepare bit with unused bits high");
+    check(cpu.step(bus) == 8 && !cpu.stopped(),
+          "CGB STOP consumes KEY1 prepare as a speed switch");
+    check(bus.read8(0xFF4D) == 0xFE,
+          "KEY1 reports double speed and clears the prepare bit");
+    const auto div_before = bus.read8(0xFF04);
+    bus.tick(512);
+    check(bus.read8(0xFF04) == static_cast<std::uint8_t>(div_before + 2U),
+          "double speed advances DIV twice as fast as base-clock peripherals");
+
+    steamgb::MemoryBus normal_clock(cartridge, steamgb::Model::cgb);
+    steamgb::MemoryBus double_clock(cartridge, steamgb::Model::cgb);
+    double_clock.write8(0xFF4D, 1);
+    check(double_clock.handle_stop(),
+          "bus consumes CGB STOP when KEY1 is prepared");
+    normal_clock.tick(256);
+    double_clock.tick(512);
+    check(normal_clock.read8(0xFF44) == double_clock.read8(0xFF44) &&
+              (normal_clock.read8(0xFF41) & 0x03U) ==
+                  (double_clock.read8(0xFF41) & 0x03U),
+          "PPU remains on the base clock across a speed switch");
+
+    steamgb::MemoryBus ordinary_stop(cartridge, steamgb::Model::cgb);
+    steamgb::Cpu stopped_cpu;
+    stopped_cpu.reset_cgb();
+    (void)stopped_cpu.step(ordinary_stop);
+    check(stopped_cpu.stopped(),
+          "CGB STOP without KEY1 prepare enters the stopped state");
+}
+
+void test_hdma(steamgb::MemoryBus& bus) {
+    bus.write8(0xFF40, 0);
+    for (std::uint16_t i = 0; i < 16; ++i) {
+        bus.write8(static_cast<std::uint16_t>(0xC000U + i),
+                   static_cast<std::uint8_t>(0x80U + i));
+    }
+    bus.write8(0xFF51, 0xC0);
+    bus.write8(0xFF52, 0x00);
+    bus.write8(0xFF53, 0x00);
+    bus.write8(0xFF54, 0x00);
+    bus.write8(0xFF55, 0x00); // One general-DMA block.
+    bus.tick(4);
+    check(bus.take_stall_cycles() == 28,
+          "general DMA stalls the CPU for the remainder of the 32-dot block");
+    for (std::uint16_t i = 0; i < 16; ++i) {
+        check(bus.read8(static_cast<std::uint16_t>(0x8000U + i)) ==
+                  static_cast<std::uint8_t>(0x80U + i),
+              "general DMA copies each byte into VRAM");
+    }
+    check(bus.read8(0xFF55) == 0xFF,
+          "completed general DMA reports no remaining blocks");
+
+    bus.write8(0xFF40, 0x80);
+    bus.tick(100);
+    check((bus.read8(0xFF41) & 0x03U) == 3U,
+          "test setup reaches transfer mode before requesting HBlank DMA");
+    bus.write8(0xFF51, 0xC0);
+    bus.write8(0xFF52, 0x00);
+    bus.write8(0xFF53, 0x00);
+    bus.write8(0xFF54, 0x20);
+    bus.write8(0xFF55, 0x80); // One HBlank-DMA block.
+    bus.tick(4);
+    check(bus.read8(0xFF55) == 0x00,
+          "HBlank DMA waits for mode 0 before transferring");
+    bus.tick(300);
+    check(bus.read8(0xFF55) == 0xFF &&
+              bus.read8(0x8020) == 0x80 &&
+              bus.read8(0x802F) == 0x8F,
+          "HBlank DMA transfers a complete block during mode 0");
+
+    bus.write8(0xFF40, 0);
+    bus.write8(0xFF40, 0x80);
+    bus.tick(100);
+    bus.write8(0xFF51, 0xC0);
+    bus.write8(0xFF52, 0x00);
+    bus.write8(0xFF53, 0x00);
+    bus.write8(0xFF54, 0x40);
+    bus.write8(0xFF55, 0x80);
+    bus.set_cpu_halted(true);
+    bus.tick(456);
+    check(bus.read8(0xFF55) == 0x00,
+          "HBlank DMA stays pending while the CPU is halted");
+    bus.set_cpu_halted(false);
+    bus.tick(456);
+    bus.write8(0xFF40, 0);
+    check(bus.read8(0xFF55) == 0xFF &&
+              bus.read8(0x8040) == 0x80,
+          "pending HBlank DMA resumes on a later HBlank after HALT");
 }
 
 } // namespace
@@ -121,8 +235,11 @@ int main() {
     }
     steamgb::MemoryBus cgb(cartridge, steamgb::Model::cgb);
     test_vram_banks_and_palette_registers(cgb);
+    test_wram_banking(cgb);
+    test_hdma(cgb);
     test_cgb_attributes_and_rgb_rendering(cgb);
     test_dmg_register_isolation(cartridge);
+    test_speed_switch(cartridge);
     std::error_code ignored;
     std::filesystem::remove(rom_path, ignored);
     if (failures != 0) {

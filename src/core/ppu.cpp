@@ -277,6 +277,16 @@ std::uint8_t Ppu::dma_read_vram(std::uint16_t address) const noexcept {
     return vram_[vram_bank_][address - 0x8000U];
 }
 
+void Ppu::dma_write_vram(
+    std::uint8_t bank,
+    std::uint16_t address,
+    std::uint8_t value
+) noexcept {
+    if (address >= 0x8000U && address <= 0x9FFFU && bank < vram_.size()) {
+        vram_[bank][address - 0x8000U] = value;
+    }
+}
+
 void Ppu::dma_write_oam(std::uint8_t offset, std::uint8_t value) noexcept {
     if (offset < oam_.size()) {
         oam_[offset] = value;
@@ -303,6 +313,11 @@ std::uint8_t Ppu::mode() const noexcept {
 
 std::uint8_t Ppu::ly() const noexcept {
     return ly_;
+}
+
+bool Ppu::in_hblank() const noexcept {
+    return lcd_enabled() && ly_ < kHeight && mode_ == kStatMode0 &&
+        dot_ >= mode3_end_;
 }
 
 std::uint8_t Ppu::stat_value() const noexcept {

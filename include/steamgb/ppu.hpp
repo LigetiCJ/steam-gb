@@ -46,6 +46,8 @@ public:
     void cpu_write_oam(std::uint16_t address, std::uint8_t value) noexcept;
 
     [[nodiscard]] std::uint8_t dma_read_vram(std::uint16_t address) const noexcept;
+    void dma_write_vram(std::uint8_t bank, std::uint16_t address,
+                        std::uint8_t value) noexcept;
     void dma_write_oam(std::uint8_t offset, std::uint8_t value) noexcept;
 
     [[nodiscard]] std::span<const std::uint8_t> frame_rgba() const noexcept;
@@ -53,6 +55,7 @@ public:
     [[nodiscard]] bool lcd_enabled() const noexcept;
     [[nodiscard]] std::uint8_t mode() const noexcept;
     [[nodiscard]] std::uint8_t ly() const noexcept;
+    [[nodiscard]] bool in_hblank() const noexcept;
 
 private:
     Model model_{Model::dmg};
