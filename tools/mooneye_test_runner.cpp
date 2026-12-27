@@ -3,14 +3,111 @@
 #include "steamgb/memory_bus.hpp"
 
 #include <array>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <string_view>
+#include <utility>
 
 namespace {
+
+// Development handoffs only: SGB still uses the DMG core, AGB the CGB core.
+enum class Profile { dmg, dmg0, mgb, sgb, sgb2, cgb, agb };
+
+constexpr auto kProfiles = std::to_array<std::pair<std::string_view, Profile>>({
+    {"dmg", Profile::dmg}, {"dmg0", Profile::dmg0}, {"mgb", Profile::mgb},
+    {"sgb", Profile::sgb}, {"sgb2", Profile::sgb2}, {"cgb", Profile::cgb},
+    {"agb", Profile::agb},
+});
+
+steamgb::Model core_model(Profile profile) {
+    return profile == Profile::cgb || profile == Profile::agb
+        ? steamgb::Model::cgb : steamgb::Model::dmg;
+}
+
+void seed_sgb(steamgb::MemoryBus& bus) {
+    // ISSOtm/gb-bootroms src/sgb.asm: six packets remain at $C000.
+    // Each includes an additive checksum; the last is zero-padded.
+    unsigned ones = 0;
+    std::uint16_t source = 0x0104;
+    std::uint16_t destination = 0xC000;
+    for (unsigned i = 0; i < 6; ++i) {
+        std::array<std::uint8_t, 16> packet{};
+        packet[0] = static_cast<std::uint8_t>(0xF1 + 2 * i);
+        for (std::size_t j = 2; j < packet.size() && source <= 0x014F; ++j) {
+            packet[j] = bus.read8(source++);
+            packet[1] = static_cast<std::uint8_t>(packet[1] + packet[j]);
+        }
+        for (const auto byte : packet) {
+            bus.write8(destination++, byte);
+            ones += std::popcount(byte);
+        }
+    }
+
+    // SendData saves one M-cycle per set bit. Wait4Frames polls LY every
+    // eight M-cycles, so only the phase modulo eight survives. From LCD
+    // enable to the last LY sample: 5 setup + 6*2713 send + 18*1036
+    // intra-packet waits + 5*1045 inter-packet waits + 2 fetch cycles,
+    // less 144*114 + 23*17556 to reach the 24th VBlank, is 2 mod 8.
+    // Mooneye boot_div-S (325 ones) and boot_div2-S (329) see $D9 after
+    // 40 and 44 M-cycles: $D860 and $D850 at entry, respectively.
+    const auto phase = (2U - ones) & 7U;
+    // From the successful LY read through the final delay and unmap:
+    // 1063 M-cycles minus the two fetch cycles preceding that read.
+    bus.seed_post_boot_timing(
+        static_cast<std::uint16_t>(0xD84C + 4 * phase),
+        4 + 144 * 456 + 4 * (1061 + phase)
+    );
+    bus.write8(0xFF00, 0x30);
+    // The SGB boot ROM configures CH1 without triggering it (NR52=$F0).
+    bus.write8(0xFF12, 0);
+    bus.write8(0xFF12, 0xF3);
+    bus.write8(0xFF13, 0xC1);
+    bus.write8(0xFF14, 0x07);
+}
+
+// Register values and flag dependencies: Pan Docs, Power-Up Sequence.
+void apply_profile(Profile profile, steamgb::CpuRegisters& r, steamgb::MemoryBus& bus) {
+    switch (profile) {
+    case Profile::dmg0:
+        r.set_af(0x0100);
+        r.set_bc(0xFF13);
+        r.set_de(0x00C1);
+        r.set_hl(0x8403);
+        // boot_div-dmg0: $19 after 52 M-cycles. Approximate the dot
+        // within LY=$91 from DelayFrames and boot_hwio-dmg0.
+        bus.seed_post_boot_timing(0x1830, 4 + 145 * 456 + 232);
+        break;
+    case Profile::mgb:
+        r.a = 0xFF;
+        r.f = bus.read8(0x014D) == 0 ? 0x80 : 0xB0;
+        break;
+    case Profile::sgb:
+    case Profile::sgb2:
+        r.set_af(profile == Profile::sgb ? 0x0100 : 0xFF00);
+        r.set_bc(0x0014);
+        r.set_de(0);
+        r.set_hl(0xC060);
+        seed_sgb(bus);
+        break;
+    case Profile::agb:
+        // The AGB boot ROM ends with INC B (carry already clear).
+        ++r.b;
+        r.f = (r.b == 0 ? steamgb::Cpu::kFlagZero : 0) |
+              ((r.b & 0x0F) == 0 ? steamgb::Cpu::kFlagHalfCarry : 0);
+        // As for CGB, a representative no-input phase; boot_div-A
+        // samples $27 after 33 M-cycles on the compatibility path.
+        bus.seed_post_boot_timing(0x267C);
+        break;
+    case Profile::dmg:
+    case Profile::cgb:
+        break;
+    }
+}
 
 constexpr std::uint64_t kDefaultCycleLimit = 50'000'000;
 constexpr std::array<std::uint8_t, 6> kPassSignature{3, 5, 8, 13, 21, 34};
@@ -43,7 +140,7 @@ std::uint64_t parse_cycle_limit(const char* text, bool& valid) {
 
 Result run_rom(
     steamgb::Cartridge& cartridge,
-    steamgb::Model model,
+    Profile profile,
     steamgb::CgbRevision cgb_revision,
     std::uint64_t cycle_limit,
     std::uint64_t& elapsed_cycles,
@@ -51,6 +148,7 @@ Result run_rom(
     std::uint16_t& last_pc,
     std::uint8_t& last_opcode
 ) {
+    const auto model = core_model(profile);
     const bool cgb_compatibility_mode = model == steamgb::Model::cgb &&
         (cartridge.header().cgb_flag & 0x80U) == 0;
     steamgb::MemoryBus bus(
@@ -77,6 +175,7 @@ Result run_rom(
     } else {
         cpu.reset_cgb();
     }
+    apply_profile(profile, cpu.registers(), bus);
     elapsed_cycles = 0;
 
     while (elapsed_cycles < cycle_limit) {
@@ -126,13 +225,13 @@ Result run_rom(
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::cerr << "Usage: steamgb-mooneye-runner <test.gb> [cycle-limit] "
-                     "[--model dmg|cgb] "
+                     "[--model dmg|dmg0|mgb|sgb|sgb2|cgb|agb] "
                      "[--cgb-revision cgb0|cgbABCDE]\n";
         return 2;
     }
 
     std::uint64_t cycle_limit = kDefaultCycleLimit;
-    auto model = steamgb::Model::dmg;
+    auto profile = Profile::dmg;
     auto cgb_revision = steamgb::CgbRevision::cgb_abcde;
     bool cycle_limit_seen = false;
     bool model_seen = false;
@@ -140,15 +239,22 @@ int main(int argc, char** argv) {
     for (int argument = 2; argument < argc;) {
         const std::string option(argv[argument++]);
         if (option == "--model") {
-            if (model_seen || argument >= argc ||
-                (std::string(argv[argument]) != "dmg" &&
-                 std::string(argv[argument]) != "cgb")) {
-                std::cerr << "Model must be selected as --model dmg|cgb.\n";
+            if (model_seen || argument >= argc) {
+                std::cerr << "Specify --model once with a hardware profile.\n";
                 return 2;
             }
-            model = std::string(argv[argument++]) == "cgb"
-                ? steamgb::Model::cgb : steamgb::Model::dmg;
-            model_seen = true;
+            const std::string_view name(argv[argument++]);
+            for (const auto& [label, candidate] : kProfiles) {
+                if (name == label) {
+                    profile = candidate;
+                    model_seen = true;
+                    break;
+                }
+            }
+            if (!model_seen) {
+                std::cerr << "Unknown hardware profile: " << name << '\n';
+                return 2;
+            }
             continue;
         }
         if (option == "--cgb-revision") {
@@ -182,7 +288,7 @@ int main(int argc, char** argv) {
         }
         cycle_limit_seen = true;
     }
-    if (cgb_revision_seen && model != steamgb::Model::cgb) {
+    if (cgb_revision_seen && profile != Profile::cgb) {
         std::cerr << "--cgb-revision requires --model cgb.\n";
         return 2;
     }
@@ -193,7 +299,7 @@ int main(int argc, char** argv) {
         std::cerr << "Unable to load test ROM: " << error << '\n';
         return 2;
     }
-    if (model == steamgb::Model::dmg &&
+    if (core_model(profile) == steamgb::Model::dmg &&
         (cartridge.header().cgb_flag & 0xC0U) == 0xC0U) {
         std::cerr << "UNSUPPORTED: CGB-only ROM; select --model cgb.\n";
         return 2;
@@ -204,7 +310,7 @@ int main(int argc, char** argv) {
     std::uint16_t last_pc = 0;
     std::uint8_t last_opcode = 0;
     const auto result = run_rom(
-        cartridge, model, cgb_revision, cycle_limit, elapsed_cycles,
+        cartridge, profile, cgb_revision, cycle_limit, elapsed_cycles,
         registers, last_pc, last_opcode
     );
     const char* result_name =
