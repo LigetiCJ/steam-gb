@@ -301,7 +301,7 @@ std::uint8_t Ppu::write_register(
         const auto old_lcdc = registers_[0];
         const bool bg_was_enabled = (old_lcdc & 1U) != 0;
         const bool obj_was_enabled = (old_lcdc & 2U) != 0;
-        if (model_ == Model::dmg && dmg_window_active_ && (value & 0x20U) == 0) {
+        if (uses_dmg_palettes() && dmg_window_active_ && (value & 0x20U) == 0) {
             dmg_window_active_ = false;
             ++window_line_;
         }
@@ -351,7 +351,6 @@ std::uint8_t Ppu::write_register(
             window_line_ = 0;
             window_y_triggered_ = wy_ == 0 &&
                 (model_ != Model::dmg || (value & 0x20U) != 0);
-            compat_window_penalty_applied_ = false;
             coincidence_ = ly_ == registers_[4];
             dmg_output_x_ = 0;
             bgp_write_x_ = kWidth;
@@ -504,7 +503,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             }
             mode3_end_ = static_cast<std::uint16_t>(
                 kMode3End + fine_scroll + mode3_penalty());
-            if (model_ == Model::dmg) {
+            if (uses_dmg_palettes()) {
                 // WX=0 can match once the first BG fetch completes, before SCX
                 // gates the horizontal counter. The counter is seven pixels
                 // ahead of the visible columns, and this comparator sample
@@ -518,9 +517,9 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             if ((dot_ & 3U) == 0 && ly_ == wy_ && (registers_[0] & 0x20U) != 0) {
                 window_y_triggered_ = true;
             }
-            if (mode_ == kStatMode3 && dot_ == dmg_window_match_dot_) {
-                tick_dmg_window();
-            }
+        }
+        if (uses_dmg_palettes() && mode_ == kStatMode3 && dot_ == dmg_window_match_dot_) {
+            tick_dmg_window();
         }
         if (uses_dmg_palettes() && mode_ == kStatMode3 && dot_ == dmg_bg_fetch_.next_dot) {
             fetch_dmg_bg();
@@ -531,7 +530,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
         }
         if (mode_ == kStatMode3 && dot_ == mode3_end_) {
             render_scanline();
-            if (model_ == Model::dmg && dmg_window_active_) {
+            if (uses_dmg_palettes() && dmg_window_active_) {
                 dmg_window_active_ = false;
                 ++window_line_;
             }
@@ -819,7 +818,7 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
         if (uses_dmg_palettes()) {
             // A fetch pauses the pixel clock at the object's left edge.
             // Offscreen-left objects delay the first visible column.
-            if (sprite.x < 0 || (sprite.x == 0 && model_ != Model::dmg)) {
+            if (sprite.x < 0) {
                 dmg_output_dot_ += stall;
             } else {
                 dmg_obj_stall_[sprite.x] += stall;
@@ -932,7 +931,7 @@ void Ppu::tick_dmg_window() noexcept {
     }
     if (start) {
         start_dmg_window(wx_, 0);
-    } else if (match && x >= 0 && x < static_cast<int>(kWidth) &&
+    } else if (model_ == Model::dmg && match && x >= 0 && x < static_cast<int>(kWidth) &&
                ((x - fetch.left) % 8) == 0) {
         // A WX match during the fetcher's drain pulse slips the shifter load
         // by a dot, even if the active window cannot (re)start. The shifter
@@ -962,7 +961,6 @@ void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
         if (model_ != Model::dmg) {
             window_y_triggered_ = window_y_triggered_ || ly_ == wy_;
         }
-        compat_window_penalty_applied_ = false;
         dmg_output_x_ = 0;
         bgp_write_x_ = kWidth;
     }
@@ -970,19 +968,9 @@ void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
 }
 
 void Ppu::sample_dmg_palettes() noexcept {
-    if (model_ == Model::dmg && dmg_output_x_ == dmg_window_stall_x_) {
+    if (dmg_output_x_ == dmg_window_stall_x_) {
         dmg_output_dot_ += dmg_window_stall_;
         dmg_window_stall_x_ = kWidth;
-        return;
-    }
-    // CGB compatibility still models the window with a single output stall.
-    if (cgb_compatibility_mode_ && mode_ == kStatMode3 &&
-        !compat_window_penalty_applied_ && window_y_triggered_ &&
-        (registers_[0] & 0x21U) == 0x21U && wx_ <= 166 &&
-        dmg_output_x_ == static_cast<std::size_t>(std::max(0, int(wx_) - 7))) {
-        compat_window_penalty_applied_ = true;
-        dmg_output_dot_ += kWindowStartupDots;
-        mode3_end_ += kWindowStartupDots;
         return;
     }
     // The CPU delivers its palette writes between dot advances, after the
@@ -1038,10 +1026,8 @@ void Ppu::render_scanline() noexcept {
     }
 
     const bool native_color = model_ == Model::cgb && !cgb_compatibility_mode_;
-    const bool bg_enabled = native_color || (registers_[0] & 0x01U) != 0;
-    const bool window_enabled = model_ == Model::cgb && bg_enabled &&
-                                 (registers_[0] & 0x20U) != 0 &&
-                                (uses_dmg_palettes() ? window_y_triggered_ : ly_ >= wy_) &&
+    const bool window_enabled = native_color &&
+                                 (registers_[0] & 0x20U) != 0 && ly_ >= wy_ &&
                                 wx_ <= 166;
     const int window_left = int(wx_) - 7;
     const bool unsigned_tiles = (registers_[0] & 0x10U) != 0;
@@ -1059,7 +1045,7 @@ void Ppu::render_scanline() noexcept {
             use_window = true;
             window_used = true;
         }
-        if (uses_dmg_palettes() && !use_window) {
+        if (uses_dmg_palettes()) {
             bg_colors[x] = dmg_bg_fetch_.colors[x];
             set_dmg_pixel(x, bg_colors[x], DmgPalette::bg);
             continue;

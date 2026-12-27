@@ -13,8 +13,8 @@ enum class Model : std::uint8_t {
 };
 
 /// Models the LCD-enable startup phase, fine-SCX scrolling, OBJ fetch
-/// penalties, DMG background/window tile fetches, and monochrome palette
-/// sampling at pixel output. Object composition still uses a scanline renderer.
+/// penalties, monochrome background/window fetches, and live palette sampling.
+/// Object composition and native CGB rendering still use scanline snapshots.
 /// STAT reads carry a four-dot cycle context and CPU writes can carry their T4F
 /// phase for edge-sensitive bus behavior.
 class Ppu final {
@@ -110,7 +110,6 @@ private:
         return model_ == Model::dmg || cgb_compatibility_mode_;
     }
     bool window_y_triggered_{};
-    bool compat_window_penalty_applied_{};
     void corrupt_oam_write(std::uint8_t row) noexcept;
     void corrupt_oam_read(std::uint8_t row) noexcept;
     void corrupt_oam_read_write(std::uint8_t row) noexcept;
