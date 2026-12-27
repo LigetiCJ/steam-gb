@@ -87,16 +87,8 @@ std::uint8_t Apu::read(std::uint16_t address) const noexcept {
     const auto offset = static_cast<std::uint8_t>(address - 0xFF10);
     if (offset >= 0x20) {
         if (wave_.enabled) {
-            if (hardware_mode_ == HardwareMode::cgb) {
-                return wave_ram_[wave_ram_access_index()];
-            }
-            // The legacy CPU bus samples at the machine-cycle boundary.
-            // timer==2 looks ahead to the channel fetch within this M-cycle;
-            // a phase-aware bus should test the actual fetch T-cycle instead.
-            if (wave_.timer != 2) return 0xFF;
-            const auto next_position =
-                static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
-            return wave_ram_[next_position / 2U];
+            if (hardware_mode_ == HardwareMode::dmg && !wave_.access_ticks) return 0xFF;
+            return wave_ram_[wave_ram_access_index()];
         }
         return wave_ram_[offset - 0x20];
     }
@@ -119,17 +111,8 @@ void Apu::write(std::uint16_t address, std::uint8_t value) noexcept {
     const auto offset = static_cast<std::uint8_t>(address - 0xFF10);
     if (offset >= 0x20) {
         if (wave_.enabled) {
-            if (hardware_mode_ == HardwareMode::cgb) {
+            if (hardware_mode_ == HardwareMode::cgb || wave_.access_ticks) {
                 wave_ram_[wave_ram_access_index()] = value;
-                return;
-            }
-            // As in read(), timer==2 looks ahead from the machine-cycle
-            // boundary to the channel fetch. Keep writes on that same
-            // approximate window until the bus exposes a sub-cycle phase.
-            if (wave_.timer == 2) {
-                const auto next_position =
-                    static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
-                wave_ram_[next_position / 2U] = value;
             }
         } else {
             wave_ram_[offset - 0x20] = value;
@@ -398,6 +381,8 @@ void Apu::trigger_wave() noexcept {
             --wave_.length;
         }
     }
+    // DMG retrigger corruption uses the upcoming fetch, two ticks before
+    // that byte becomes accessible to the CPU.
     if (hardware_mode_ == HardwareMode::dmg &&
         wave_.enabled && wave_.timer == 2) {
         const auto next_position =
@@ -418,6 +403,9 @@ void Apu::trigger_wave() noexcept {
     }
     wave_.enabled = wave_.dac_enabled;
     wave_.timer = wave_period(wave_.frequency);
+    // The DMG startup delay applies only to the first sample after trigger.
+    if (hardware_mode_ == HardwareMode::dmg) wave_.timer += 6;
+    wave_.access_ticks = 0;
     wave_.position = 0;
     wave_.sample_fetched = false;
 }
@@ -532,11 +520,13 @@ void Apu::clock_channels() noexcept {
         }
     }
     if (wave_.enabled) {
+        if (wave_.access_ticks) --wave_.access_ticks;
         if (wave_.timer > 0) --wave_.timer;
         if (wave_.timer == 0) {
             wave_.timer = wave_period(wave_.frequency);
             wave_.position = static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
             wave_.sample_fetched = true;
+            wave_.access_ticks = 2;
             const auto byte = wave_ram_[wave_.position / 2U];
             wave_.sample = (wave_.position & 1U) == 0
                 ? static_cast<std::uint8_t>(byte >> 4U)
@@ -634,6 +624,7 @@ std::uint8_t Apu::noise_output() const noexcept {
 }
 
 std::uint8_t Apu::wave_ram_access_index() const noexcept {
+    if (hardware_mode_ == HardwareMode::dmg) return wave_.position / 2U;
     if (!wave_.sample_fetched) return 0;
 
     auto position = static_cast<unsigned>(wave_.position);

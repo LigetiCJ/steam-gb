@@ -72,6 +72,7 @@ private:
         bool dac_enabled{};
         bool length_enable{};
         bool sample_fetched{};
+        std::uint8_t access_ticks{};
         std::uint16_t length{};
         std::uint16_t frequency{};
         std::uint16_t timer{};
