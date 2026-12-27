@@ -13,14 +13,41 @@ constexpr std::uint16_t kDmaAddress = 0xFF46;
 constexpr std::uint8_t kVblankInterruptMask = 0x01;
 constexpr std::uint8_t kStatInterruptMask = 0x02;
 
+enum class DmaBus : std::uint8_t {
+    external,
+    video,
+    internal,
+};
+
+constexpr DmaBus dma_bus_for_address(std::uint16_t address) noexcept {
+    if (address <= 0x7FFFU || (address >= 0xA000U && address <= 0xFDFFU)) {
+        return DmaBus::external;
+    }
+    if ((address >= 0x8000U && address <= 0x9FFFU) ||
+        (address >= 0xFE00U && address <= 0xFEFFU)) {
+        return DmaBus::video;
+    }
+    return DmaBus::internal;
+}
+
 } // namespace
 
 MemoryBus::MemoryBus(Cartridge& cartridge) noexcept : cartridge_(cartridge) {
     io_.fill(0xFF);
+    // The CPU starts at $0100 with the boot ROM skipped, so initialize the
+    // DMG-visible bus registers to the boot-ROM handoff state as well.
+    io_[0x01] = 0x00; // SB
+    io_[0x02] = 0x7E; // SC
+    // The DIV high byte is $AB at the PC=$0100 handoff, but the divider's
+    // low byte is close to rollover. Mooneye boot_div-dmgABCmgb verifies the
+    // phase after the entry jump and six-NOP sequence: AC, AD, AD, AE, AF, B1.
+    divider_counter_ = 0xABD3;
+    interrupt_flags_ = 0x01; // VBlank IF is set at the DMG handoff.
+    apu_.reset_dmg_post_boot();
 }
 
 std::uint8_t MemoryBus::read8(std::uint16_t address) {
-    if (dma_active_ && !(address >= 0xFF80U && address <= 0xFFFEU)) {
+    if (dma_blocks_cpu_address(address)) {
         return 0xFF;
     }
     if (address < 0x8000U || (address >= 0xA000U && address <= 0xBFFFU)) {
@@ -59,6 +86,13 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
     if (address == kIfAddress) {
         return static_cast<std::uint8_t>(0xE0U | interrupt_flags_);
     }
+    if (address == 0xFFFFU) {
+        // Unlike IF, IE's unused high bits read as zero on the DMG.
+        return interrupt_enable_;
+    }
+    if (address == 0xFF1FU) {
+        return 0xFF; // Unused NR register; APU's generic register slot is not mapped.
+    }
     if (address >= 0xFF10U && address <= 0xFF3FU) {
         return apu_.read(address);
     }
@@ -76,8 +110,7 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
 }
 
 void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
-    if (dma_active_ && !(address >= 0xFF80U && address <= 0xFFFEU) &&
-        address != kDmaAddress) {
+    if (dma_blocks_cpu_address(address)) {
         return;
     }
     if (address < 0x8000U || (address >= 0xA000U && address <= 0xBFFFU)) {
@@ -140,10 +173,12 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
     }
     if (address == kDmaAddress) {
         io_[address - 0xFF00U] = value;
-        dma_source_ = static_cast<std::uint16_t>(value) << 8U;
-        dma_cycles_ = 0;
-        dma_index_ = 0;
-        dma_active_ = true;
+        // Mooneye upstream acceptance/oam_dma_start.s observes the fresh-
+        // transfer sequence as: FF46 write, one M-cycle with OAM accessible,
+        // then DMA starts. Keep the old transfer/source live for the same
+        // delay when a transfer is restarted.
+        dma_pending_source_ = static_cast<std::uint16_t>(value) << 8U;
+        dma_startup_cycles_ = 8;
         return;
     }
     if ((address >= 0xFF40U && address <= 0xFF45U) ||
@@ -301,7 +336,41 @@ void MemoryBus::update_joypad_interrupt(std::uint8_t previous_lines) noexcept {
     }
 }
 
+bool MemoryBus::dma_blocks_cpu_address(std::uint16_t address) const noexcept {
+    if (!dma_active_) {
+        return false;
+    }
+
+    // OAM DMA always occupies the video bus (VRAM/OAM). When its source is on
+    // the external bus, it occupies that bus too; unrelated CPU accesses,
+    // including internal I/O/IE accesses, can proceed. This matches the
+    // two-bus conflict model reported by Mooneye's maintainer (Gekkio,
+    // https://github.com/Gekkio/mooneye-gb/issues/39#issuecomment-265953981)
+    // and probed by upstream acceptance/call_timing.s plus the local symbols
+    // (acceptance/call_timing.sym). Pan Docs' OAM_DMA_Transfer section gives
+    // HRAM as the safe access rule, but does not describe these exceptions.
+    //
+    // Pan Docs documents source pages $00-$DF. For those supported pages the
+    // source is either external or video; the latter is already blocked by
+    // the destination's video-bus use. Arbitration for out-of-range source
+    // pages is not documented, so they do not claim an additional bus here.
+    const auto address_bus = dma_bus_for_address(address);
+    if (address_bus == DmaBus::video) {
+        return true;
+    }
+    const bool source_uses_external_bus =
+        dma_source_ <= 0x7FFFU ||
+        (dma_source_ >= 0xA000U && dma_source_ <= 0xDFFFU);
+    return source_uses_external_bus && address_bus == DmaBus::external;
+}
+
 std::uint8_t MemoryBus::dma_read(std::uint16_t address) const noexcept {
+    // Mooneye's DMG-verified sources-GS case checks only the 160-byte DMA
+    // window of $FE/$FF and observes the corresponding $DE/$DF WRAM bytes.
+    // Do not generalize this into behavior for other undocumented addresses.
+    if (address >= 0xFE00U && address <= 0xFF9FU) {
+        address = static_cast<std::uint16_t>(address - 0x2000U);
+    }
     if (address < 0x8000U || (address >= 0xA000U && address <= 0xBFFFU)) {
         return cartridge_.read(address);
     }
@@ -318,6 +387,16 @@ std::uint8_t MemoryBus::dma_read(std::uint16_t address) const noexcept {
 }
 
 void MemoryBus::tick_oam_dma() noexcept {
+    if (dma_startup_cycles_ != 0) {
+        --dma_startup_cycles_;
+        if (dma_startup_cycles_ == 0) {
+            dma_source_ = dma_pending_source_;
+            dma_cycles_ = 0;
+            dma_index_ = 0;
+            dma_active_ = true;
+            return;
+        }
+    }
     if (!dma_active_) {
         return;
     }

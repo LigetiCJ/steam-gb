@@ -62,7 +62,7 @@ private:
     std::array<std::uint8_t, 0x7F> hram_{};
     std::uint8_t interrupt_flags_{};
     std::uint8_t interrupt_enable_{};
-    std::uint8_t joypad_select_{0x30};
+    std::uint8_t joypad_select_{0x00};
     std::uint8_t joypad_buttons_{0xFF};
     std::uint16_t divider_counter_{};
     std::uint8_t timer_counter_{};
@@ -70,7 +70,9 @@ private:
     std::uint8_t timer_control_{};
     std::uint8_t timer_reload_delay_{};
     std::uint16_t dma_source_{};
+    std::uint16_t dma_pending_source_{};
     std::uint16_t dma_cycles_{};
+    std::uint8_t dma_startup_cycles_{};
     std::uint8_t dma_index_{};
     bool dma_active_{};
 
@@ -80,6 +82,7 @@ private:
     void update_timer_input(bool previous_input) noexcept;
     void increment_timer() noexcept;
     void update_joypad_interrupt(std::uint8_t previous_lines) noexcept;
+    [[nodiscard]] bool dma_blocks_cpu_address(std::uint16_t address) const noexcept;
     [[nodiscard]] std::uint8_t dma_read(std::uint16_t address) const noexcept;
     void tick_oam_dma() noexcept;
 };

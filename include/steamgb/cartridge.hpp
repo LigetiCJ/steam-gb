@@ -60,7 +60,7 @@ private:
     std::uint8_t mbc2_rom_bank_{1};
     std::uint8_t mbc3_rom_bank_{1};
     std::uint8_t mbc3_ram_rtc_select_{};
-    std::uint16_t mbc5_rom_bank_{};
+    std::uint16_t mbc5_rom_bank_{1};
     std::uint8_t mbc5_ram_bank_{};
     bool mbc5_rumble_variant_{};
     bool rumble_active_{};

@@ -52,8 +52,14 @@ permission from the rights holder.
 
 ## Usage notes
 
+- Build the optional Mooneye result-marker runner with
+  `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`, then run
+  `build/steamgb-mooneye-runner path/to/test.gb`. It watches the documented
+  `LD B,B` breakpoint and Fibonacci pass/fail register signatures. The runner
+  does not yet implement serial output or hardware-model selection.
 - The current build does not automatically run these ROMs or interpret their
-  pass/fail reporting protocol. Tests requiring a serial link, a hardware model
+  pass/fail reporting protocol outside the optional Mooneye runner. Tests
+  requiring a serial link, a hardware model
   other than DMG, or model-specific boot behavior should not be counted as DMG
   failures without adapting their documented expectations.
 - Mealybug tests specifically exercise mid-mode-3 effects. This PPU's initial
@@ -66,3 +72,31 @@ permission from the rights holder.
   The no-license Blargg/MBC3 tester assets must not be redistributed without
   permission. All test assets must remain separate from product ROMs and
   customer content.
+
+## Verification snapshot (2026-12-27)
+
+Results below are from the current DMG implementation and the downloaded
+Mooneye build `mts-20260714-0944-31510e1`. They are a targeted sample, not a
+claim of full compatibility.
+
+- **DMG Acid2 v1.0:** rendered frame compared against `reference-dmg.png`;
+  0 of 23,040 pixels differed.
+- **Mooneye pass:** `daa`, `ei_sequence`, `halt_ime0_ei`, `if_ie_registers`,
+  interrupt `ie_push`, DMG boot `boot_regs/boot_hwio/boot_div`, timer
+  `tim00/tim01/tim10/tim11`, MBC1 `bits_mode/bits_bank1/bits_bank2/bits_ramg`,
+  MBC2 `bits_romb/bits_ramg/ram`, MBC5 `rom_512kb`, PPU `stat_lyc_onoff`,
+  `vblank_stat_intr-GS`, `stat_irq_blocking`, and mode-0/mode-3 interrupt
+  tests. OAM DMA `basic/reg_read/start/timing/restart/sources-GS` and
+  CALL/JP/RET/PUSH/RST interrupt/stack timing probes that overlap DMA also pass
+  after bus arbitration fixes. In the latest 17-ROM targeted sample, 14 passed;
+  the other three were the LCD-on/HBlank timing cases below.
+- **Known failures / incomplete fidelity:** PPU LCD-on timing and HBlank/SCX
+  tests fail because startup/raster timing is simplified.
+- **Not yet run:** Blargg's interactive/display-based suites, Mealybug image
+  comparisons, MagenTests, and CGB Acid2. The CGB tests are expected to fail
+  until native CGB behavior is implemented.
+
+The optional runner is built with `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`.
+`steamgb-mooneye-runner <test.gb>` recognizes the Mooneye breakpoint/register
+protocol. `steamgb-render-rom-frame <test.gb> <frames> <output.ppm>` produces
+frames for visual comparison.

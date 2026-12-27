@@ -72,10 +72,16 @@ std::uint8_t Ppu::write_register(
             frame_ready_ = false;
         } else if (!was_enabled && now_enabled) {
             ly_ = 0;
-            dot_ = 0;
-            mode_ = kStatMode2;
+            // The LCDC write lands two dots into the PPU's startup phase.
+            // The first visible line begins in mode 0, then proceeds directly
+            // to mode 3 without an OAM-search interval.
+            dot_ = 2;
+            // DMG's first line after LCD enable starts in mode 0, then
+            // transitions directly to mode 3 at dot 80 (no mode 2 scan).
+            mode_ = kStatMode0;
             boot_handoff_vblank_ = false;
             window_line_ = 0;
+            coincidence_ = ly_ == registers_[4];
         }
         requests |= update_stat_line();
         break;
@@ -92,7 +98,10 @@ std::uint8_t Ppu::write_register(
         break;
     case 0xFF45:
         registers_[4] = value;
-        requests |= update_stat_line();
+        if (lcd_enabled()) {
+            coincidence_ = ly_ == registers_[4];
+            requests |= update_stat_line();
+        }
         break;
     case 0xFF47: bgp_ = value; break;
     case 0xFF48: obp0_ = value; break;
@@ -110,7 +119,6 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
         if (!lcd_enabled()) {
             continue;
         }
-
         ++dot_;
         if (boot_handoff_vblank_) {
             if (dot_ >= kDotsPerLine) {
@@ -123,8 +131,13 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             continue;
         }
         if (ly_ < kHeight && dot_ == kMode2Dots) {
+            // Fine SCX scrolling discards up to seven pixels at the start of
+            // the line, extending mode 3 by the same number of dots.
+            mode3_end_ = static_cast<std::uint16_t>(
+                kMode3End + (registers_[3] & 0x07U)
+            );
             set_mode(kStatMode3, requests);
-        } else if (ly_ < kHeight && dot_ == kMode3End) {
+        } else if (ly_ < kHeight && dot_ == mode3_end_) {
             render_scanline();
             set_mode(kStatMode0, requests);
         }
@@ -132,13 +145,23 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
         if (dot_ >= kDotsPerLine) {
             dot_ = 0;
             ++ly_;
+            coincidence_ = ly_ == registers_[4];
             if (ly_ == kHeight) {
+                // DMG also requests STAT when the mode-2 interrupt source is
+                // enabled as VBlank begins, even though STAT reports mode 1.
+                // This edge is verified by the Mooneye vblank_stat_intr test.
+                if ((registers_[1] & 0x20U) != 0) {
+                    requests |= kStatRequest;
+                }
                 set_mode(kStatMode1, requests);
                 requests |= kVblankRequest;
                 frame_ = working_frame_;
                 frame_ready_ = true;
             } else if (ly_ >= 154) {
                 ly_ = 0;
+                // The coincidence flag follows the visible LY value, not the
+                // temporary 154 reached before this frame wrap.
+                coincidence_ = ly_ == registers_[4];
                 window_line_ = 0;
                 set_mode(kStatMode2, requests);
             } else if (ly_ < kHeight) {
@@ -221,18 +244,20 @@ std::uint8_t Ppu::ly() const noexcept {
 std::uint8_t Ppu::stat_value() const noexcept {
     return static_cast<std::uint8_t>(
         0x80U | registers_[1] |
-        ((ly_ == registers_[4]) ? 0x04U : 0U) |
+        (coincidence_ ? 0x04U : 0U) |
         mode()
     );
 }
 
 std::uint8_t Ppu::update_stat_line() noexcept {
     const auto stat = stat_value();
-    const bool line =
-        (((stat & 0x08U) != 0) && mode() == kStatMode0) ||
-        (((stat & 0x10U) != 0) && mode() == kStatMode1) ||
-        (((stat & 0x20U) != 0) && mode() == kStatMode2) ||
-        (((stat & 0x40U) != 0) && (stat & 0x04U) != 0);
+    // All enabled STAT sources share one wired-OR line. Keep the previous
+    // level across mode/source changes so overlapping sources block a new
+    // interrupt until every enabled condition has gone inactive.
+    const bool line = (((stat & 0x08U) != 0) && mode() == kStatMode0) ||
+                      (((stat & 0x10U) != 0) && mode() == kStatMode1) ||
+                      (((stat & 0x20U) != 0) && mode() == kStatMode2) ||
+                      (((stat & 0x40U) != 0) && (stat & 0x04U) != 0);
     const bool rising = line && !stat_line_;
     stat_line_ = line;
     return rising ? kStatRequest : 0;

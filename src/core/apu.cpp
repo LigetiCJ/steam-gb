@@ -26,6 +26,41 @@ Apu::Apu(std::uint32_t sample_rate) : sample_rate_(sample_rate) {
     }
 }
 
+void Apu::reset_dmg_post_boot() noexcept {
+    registers_.fill(0);
+    // Stored bits are the writable channel state; read-only/fixed bits are
+    // supplied by read_register(), producing the documented handoff values.
+    registers_[0x01] = 0x80; // NR11 duty 2; length bits read back as ones.
+    registers_[0x02] = 0xF3;
+    registers_[0x06] = 0x00;
+    registers_[0x07] = 0x00;
+    registers_[0x0A] = 0x00;
+    registers_[0x0C] = 0x00;
+    registers_[0x11] = 0x00;
+    registers_[0x12] = 0x00;
+    registers_[0x14] = 0x77;
+    registers_[0x15] = 0xF3;
+
+    powered_ = true;
+    pulse1_ = {};
+    pulse1_.enabled = true;
+    pulse1_.duty = 2;
+    pulse1_.frequency = 0x07FF;
+    pulse1_.timer = pulse_period(pulse1_.frequency);
+    pulse1_.length = 64;
+    pulse1_.volume = 15;
+    pulse1_.envelope_timer = 3;
+    pulse2_ = {};
+    wave_ = {};
+    noise_ = {};
+    sweep_shadow_ = pulse1_.frequency;
+    sweep_timer_ = 0;
+    sweep_enabled_ = false;
+    sweep_negate_used_ = false;
+    sequencer_cycles_ = 0;
+    sequencer_step_ = 0;
+}
+
 std::uint8_t Apu::read(std::uint16_t address) const noexcept {
     if (address < 0xFF10 || address > 0xFF3F) {
         return 0xFF;

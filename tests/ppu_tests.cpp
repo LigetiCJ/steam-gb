@@ -56,35 +56,88 @@ void test_modes_and_access(steamgb::MemoryBus& bus) {
     bus.write8(0x8000, 0x5A);
     bus.write8(0xFE00, 0xA5);
     bus.write8(0xFF40, 0x80);
-    check((bus.read8(0xFF41) & 3U) == 2U, "LCD starts in mode 2");
-    check(bus.read8(0xFE00) == 0xFF, "OAM is blocked in mode 2");
+    check((bus.read8(0xFF41) & 3U) == 0U, "LCD enable starts line 0 in mode 0");
+    check(bus.read8(0xFE00) == 0xA5, "OAM remains accessible during initial mode 0");
     bus.write8(0xFE00, 0x11);
-    bus.tick(80);
-    check((bus.read8(0xFF41) & 3U) == 3U, "mode 3 starts at dot 80");
+    bus.tick(77);
+    check((bus.read8(0xFF41) & 3U) == 0U,
+          "LCD enable starts line 0 in mode 0");
+    bus.tick(1);
+    check((bus.read8(0xFF41) & 3U) == 3U,
+          "line 0 transitions from mode 0 to mode 3 at dot 80");
+    check(bus.read8(0xFE00) == 0xFF, "OAM is blocked during mode 3");
+    bus.write8(0xFE00, 0xA5);
     check(bus.read8(0x8000) == 0xFF, "VRAM reads are blocked in mode 3");
     bus.write8(0x8000, 0x33);
     bus.tick(172);
     check((bus.read8(0xFF41) & 3U) == 0U, "mode 0 starts at dot 252");
     check(bus.read8(0x8000) == 0x5A, "blocked VRAM writes do not modify VRAM");
-    check(bus.read8(0xFE00) == 0xA5, "blocked OAM writes do not modify OAM");
+    check(bus.read8(0xFE00) == 0x11, "blocked OAM writes do not modify OAM");
     bus.tick(204);
     check(bus.read8(0xFF44) == 1 && (bus.read8(0xFF41) & 3U) == 2U,
-          "visible line is exactly 456 dots");
+          "the LCD-enable startup phase makes line 0 two dots shorter");
+
+    bus.write8(0xFF40, 0);
+    bus.write8(0xFF43, 5);
+    bus.write8(0xFF40, 0x80);
+    bus.tick(80);
+    check((bus.read8(0xFF41) & 3U) == 3U,
+          "line 0 reaches mode 3 at dot 80 after the startup phase");
+    bus.tick(174);
+    check((bus.read8(0xFF41) & 3U) == 3U,
+          "fine SCX extends mode 3 beyond its fixed baseline");
+    bus.tick(1);
+    check((bus.read8(0xFF41) & 3U) == 0U,
+          "mode 0 begins after the SCX fine-scroll penalty");
+}
+
+void test_scx_hblank_timing(steamgb::MemoryBus& bus) {
+    constexpr std::array<std::uint8_t, 5> fine_scroll_values{0, 1, 4, 5, 7};
+    for (const auto fine_scx : fine_scroll_values) {
+        bus.write8(0xFF40, 0);
+        bus.write8(0xFF43, fine_scx);
+        bus.write8(0xFF40, 0x80);
+
+        // LCD-enable startup begins at dot 2; mode 3 still starts at dot 80.
+        bus.tick(77);
+        check((bus.read8(0xFF41) & 3U) == 0U,
+              "LCD-enable startup remains in mode 0 before dot 80");
+        bus.tick(1);
+        check((bus.read8(0xFF41) & 3U) == 3U,
+              "fine SCX does not move the mode-3 start");
+
+        const auto mode3_dots = static_cast<std::uint32_t>(172U + fine_scx);
+        bus.tick(mode3_dots - 1U);
+        check((bus.read8(0xFF41) & 3U) == 3U,
+              "fine SCX extends mode 3 by its documented dot count");
+        bus.tick(1);
+        check((bus.read8(0xFF41) & 3U) == 0U,
+              "mode 0 begins after the fine-SCX mode-3 penalty");
+
+        const auto hblank_dots = static_cast<std::uint32_t>(204U - fine_scx);
+        bus.tick(hblank_dots - 1U);
+        check(bus.read8(0xFF44) == 0 && (bus.read8(0xFF41) & 3U) == 0U,
+              "fine SCX shortens HBlank without advancing LY early");
+        bus.tick(1);
+        check(bus.read8(0xFF44) == 1 && (bus.read8(0xFF41) & 3U) == 2U,
+              "the fixed 456-dot line advances LY after fine-SCX HBlank");
+    }
 }
 
 void test_stat_and_vblank(steamgb::MemoryBus& bus) {
     bus.write8(0xFF40, 0);
+    bus.write8(0xFF43, 0);
     bus.write8(0xFF0F, 0);
     bus.write8(0xFF41, 0x08); // Mode 0 source only.
     bus.write8(0xFF40, 0x80);
     bus.write8(0xFF0F, 0);
-    bus.tick(252);
+    bus.tick(250);
     check((bus.read8(0xFF0F) & 0x02U) != 0, "mode 0 STAT edge requests LCD STAT");
 
     bus.write8(0xFF0F, 0);
     bus.tick(1);
     check((bus.read8(0xFF0F) & 0x02U) == 0, "STAT line does not retrigger while high");
-    bus.tick(204);
+    bus.tick(203);
     check((bus.read8(0xFF41) & 3U) == 2U, "line transition leaves mode 0");
     bus.write8(0xFF41, 0);
     bus.write8(0xFF0F, 0);
@@ -92,7 +145,7 @@ void test_stat_and_vblank(steamgb::MemoryBus& bus) {
     bus.write8(0xFF45, 2);
     bus.write8(0xFF40, 0x80);
     bus.write8(0xFF0F, 0);
-    bus.tick(456);
+    bus.tick(454);
     check(bus.read8(0xFF44) == 1, "LY advances at line boundary");
     bus.write8(0xFF0F, 0);
     bus.write8(0xFF41, 0x40);
@@ -107,7 +160,7 @@ void test_stat_and_vblank(steamgb::MemoryBus& bus) {
     bus.write8(0xFF40, 0);
     bus.write8(0xFF40, 0x80);
     bus.write8(0xFF0F, 0);
-    bus.tick(143U * 456U);
+    bus.tick(454U + 142U * 456U);
     check(bus.read8(0xFF44) == 143, "LY advances through visible lines");
     bus.tick(456);
     check(bus.read8(0xFF44) == 144 && (bus.read8(0xFF41) & 3U) == 1U,
@@ -115,6 +168,66 @@ void test_stat_and_vblank(steamgb::MemoryBus& bus) {
     check((bus.read8(0xFF0F) & 0x01U) != 0, "VBlank entry requests VBlank IF");
     check(bus.consume_frame_ready(), "completed frame is announced at VBlank");
     check(!bus.consume_frame_ready(), "frame-ready flag is consumed once");
+}
+
+void test_mode1_stat_source_can_be_enabled_during_vblank(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge);
+    bus.write8(0xFF0F, 0);
+    check((bus.read8(0xFF41) & 0x03U) == 1U,
+          "post-boot PPU handoff is in mode 1");
+    bus.write8(0xFF41, 0x10);
+    check((bus.read8(0xFF0F) & 0x02U) != 0,
+          "enabling mode-1 STAT while mode 1 is active requests STAT");
+}
+
+void test_stat_irq_blocking_two_rounds(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge);
+    bus.write8(0xFF0F, 0);
+
+    // Reach VBlank as test_round1 does, then enable mode 1 while it is active.
+    bus.tick(4U + 143U * 456U + 456U);
+    check(bus.read8(0xFF44) == 144U && (bus.read8(0xFF41) & 3U) == 1U,
+          "STAT blocking round 1 starts in VBlank mode 1");
+    bus.write8(0xFF0F, 0);
+    bus.write8(0xFF41, 0x10);
+    check((bus.read8(0xFF0F) & 0x02U) != 0,
+          "round 1 enables an already-active mode-1 source and gets an edge");
+
+    // Acknowledge round 1 as the interrupt handler would. Enabling the other
+    // sources must not edge again while mode 1 already holds the OR line high.
+    bus.write8(0xFF0F, 0);
+    bus.write8(0xFF41, 0x78);
+    check((bus.read8(0xFF0F) & 0x02U) == 0,
+          "round 2 does not retrigger while mode 1 already holds STAT high");
+    bus.write8(0xFF45, 0);
+    bus.tick(10U * 456U);
+    check(bus.read8(0xFF44) == 0U && (bus.read8(0xFF41) & 0x07U) == 0x06U,
+          "LYC=0 is active at line 0 mode 2 after the VBlank wrap");
+
+    // This mirrors round 2: set LYC to each visible LY in mode 2 and wait
+    // through mode 3 to mode 0. LYC keeps the shared line high through mode 3,
+    // so the adjacent mode sources must not create a fresh edge.
+    for (std::uint16_t line = 0; line < 144U; ++line) {
+        check(bus.read8(0xFF44) == line && (bus.read8(0xFF41) & 3U) == 2U,
+              "round 2 observes each LY match during mode 2");
+        check((bus.read8(0xFF41) & 0x04U) != 0,
+              "round 2 keeps the LYC source active before mode 3");
+        bus.tick(252);
+        check((bus.read8(0xFF41) & 3U) == 0U,
+              "round 2 reaches mode 0 after passing through mode 3");
+        check((bus.read8(0xFF0F) & 0x02U) == 0,
+              "overlapping mode and LYC sources block another STAT edge");
+
+        if (line + 1U < 144U) {
+            bus.write8(0xFF45, static_cast<std::uint8_t>(line + 1U));
+            bus.tick(204);
+            check(bus.read8(0xFF44) == line + 1U &&
+                      (bus.read8(0xFF41) & 3U) == 2U,
+                  "round 2 advances to the next LY match without dropping STAT");
+            check((bus.read8(0xFF0F) & 0x02U) == 0,
+                  "the next mode-2 source remains blocked by the ORed line");
+        }
+    }
 }
 
 void test_rendering(steamgb::MemoryBus& bus) {
@@ -163,6 +276,11 @@ void test_window_and_sprite_rendering(steamgb::MemoryBus& bus) {
 }
 
 void test_apu_bus(steamgb::MemoryBus& bus) {
+    check(bus.read8(0xFF26) == 0xF1,
+          "fresh bus exposes the documented post-boot NR52 channel state");
+    bus.write8(0xFF26, 0);
+    check(bus.read8(0xFF26) == 0x70,
+          "APU power-off clears the channel status bits");
     bus.write8(0xFF26, 0x80);
     bus.write8(0xFF24, 0x77);
     check(bus.read8(0xFF26) == 0xF0, "APU NR52 reads through MemoryBus");
@@ -182,7 +300,10 @@ void test_dma(steamgb::MemoryBus& bus) {
                    static_cast<std::uint8_t>(i ^ 0x5AU));
     }
     bus.write8(0xFF46, 0xC0);
-    check(bus.read8(0xC000) == 0xFF, "CPU is restricted during OAM DMA");
+    check(bus.read8(0xC000) == 0x5A,
+          "CPU bus remains available during the fresh DMA startup delay");
+    bus.tick(8);
+    check(bus.read8(0xC000) == 0xFF, "CPU external bus is restricted during OAM DMA");
     bus.write8(0xFF80, 0x39);
     check(bus.read8(0xFF80) == 0x39, "HRAM remains accessible during OAM DMA");
     bus.tick(640);
@@ -202,12 +323,16 @@ int main() {
         return 1;
     }
     std::filesystem::remove(path);
+    test_mode1_stat_source_can_be_enabled_during_vblank(cartridge);
+    test_stat_irq_blocking_two_rounds(cartridge);
+    steamgb::MemoryBus apu_bus(cartridge);
+    test_apu_bus(apu_bus);
     steamgb::MemoryBus bus(cartridge);
     test_modes_and_access(bus);
+    test_scx_hblank_timing(bus);
     test_stat_and_vblank(bus);
     test_rendering(bus);
     test_window_and_sprite_rendering(bus);
-    test_apu_bus(bus);
     test_dma(bus);
     return failures == 0 ? 0 : 1;
 }

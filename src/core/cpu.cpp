@@ -656,11 +656,6 @@ void Cpu::execute_alu(unsigned operation, std::uint8_t value) noexcept {
 }
 
 void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending) {
-    unsigned index = 0;
-    while ((pending & (1U << index)) == 0) {
-        ++index;
-    }
-
     // EI takes effect after the following instruction. If that instruction is
     // HALT with an interrupt already pending, HALT sets the halt bug while the
     // delayed EI enables IME at instruction completion. The interrupt then
@@ -673,11 +668,36 @@ void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending) {
     ime_ = false;
     ime_enable_delay_ = 0;
     halted_ = false;
+    cycle(bus);
+    cycle(bus);
+
+    // The high byte is pushed first. If it lands on IE, dispatch selection
+    // observes the changed enable bits; an empty enabled-request set cancels
+    // the dispatch without acknowledging IF. The low-byte write happens after
+    // this decision, so an IE change there cannot cancel the selected request.
+    --registers_.sp;
+    write_bus(bus, registers_.sp,
+              static_cast<std::uint8_t>(registers_.pc >> 8U));
+    pending = static_cast<std::uint8_t>(
+        bus.read8(kIe) & bus.read8(kIf) & kInterruptMask
+    );
+    if (pending == 0) {
+        --registers_.sp;
+        write_bus(bus, registers_.sp, static_cast<std::uint8_t>(registers_.pc));
+        cycle(bus);
+        registers_.pc = 0;
+        return;
+    }
+
+    unsigned index = 0;
+    while ((pending & (1U << index)) == 0) {
+        ++index;
+    }
     bus.write8(kIf, static_cast<std::uint8_t>(
         bus.read8(kIf) & ~(1U << index)));
-    cycle(bus);
-    cycle(bus);
-    push(bus, registers_.pc);
+
+    --registers_.sp;
+    write_bus(bus, registers_.sp, static_cast<std::uint8_t>(registers_.pc));
     cycle(bus);
     registers_.pc = static_cast<std::uint16_t>(0x0040U + index * 8U);
 }

@@ -101,8 +101,8 @@ void test_mbc5_rom_banking() {
     steamgb::Cartridge cartridge;
     if (load_cartridge(path, cartridge)) {
         check(cartridge.header().mapper == steamgb::MapperType::mbc5, "MBC5 mapper detected");
-        check(cartridge.read(0x4000) == 0 && cartridge.read(0x4001) == 0,
-              "MBC5 starts on valid ROM bank zero");
+        check(cartridge.read(0x4000) == 1 && cartridge.read(0x4001) == 0,
+              "MBC5 switchable window powers up on ROM bank one");
 
         cartridge.write(0x2000, 0x02);
         cartridge.write(0x3000, 0x01);
@@ -115,7 +115,7 @@ void test_mbc5_rom_banking() {
         cartridge.write(0x3000, 0x00);
         cartridge.write(0x2000, 0x00);
         check(cartridge.read(0x4000) == 0 && cartridge.read(0x4001) == 0,
-              "MBC5 bank register can explicitly select bank zero");
+              "MBC5 can explicitly select bank zero after power-up");
     }
     std::filesystem::remove(path);
 }

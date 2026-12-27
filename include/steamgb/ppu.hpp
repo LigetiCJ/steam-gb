@@ -7,10 +7,13 @@
 
 namespace steamgb {
 
-/// First-pass DMG PPU. Uses fixed 172-dot mode 3 and scanline rendering, not a
-/// pixel FIFO; mid-line register effects and SCX/window/object timing penalties
-/// are not modeled. Also omits STAT-write/OAM-corruption quirks and line-153's
-/// LY reset. Starts at the documented DMG post-boot handoff state.
+/// First-pass DMG PPU. Models the LCD-enable startup phase and fine-SCX mode-3
+/// penalty, but uses scanline rendering rather than a pixel FIFO; mid-line
+/// register effects and window/object timing penalties are not modeled. Also
+/// omits STAT-write/OAM-corruption quirks and line-153's LY reset. Starts at
+/// the documented DMG post-boot handoff state. The CPU bus advances this unit
+/// in four-T-cycle chunks, so CPU accesses on a PPU transition cannot be
+/// resolved at their exact sub-cycle sampling point.
 class Ppu final {
 public:
     static constexpr std::size_t kWidth = 160;
@@ -64,7 +67,9 @@ private:
     std::uint8_t wx_{};
     std::uint8_t ly_{};
     std::uint16_t dot_{};
+    std::uint16_t mode3_end_{kMode3End};
     std::uint8_t mode_{kStatMode1};
+    bool coincidence_{true};
     bool boot_handoff_vblank_{true};
     bool stat_line_{};
     std::uint8_t window_line_{};

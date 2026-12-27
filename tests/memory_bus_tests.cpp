@@ -59,6 +59,22 @@ void test_address_mapping(steamgb::MemoryBus& bus) {
     check(bus.read8(0xFF80) == 0x78 && bus.read8(0xFFFE) == 0x89, "HRAM mapping");
 }
 
+void test_dmg_post_boot_register_snapshot(steamgb::MemoryBus& bus) {
+    check(bus.read8(0xFF00) == 0xCF, "DMG post-boot JOYP value");
+    check(bus.read8(0xFF01) == 0x00, "DMG post-boot SB value");
+    check(bus.read8(0xFF02) == 0x7E, "DMG post-boot SC value");
+    check(bus.read8(0xFF04) == 0xAB, "DMG post-boot DIV value");
+    check(bus.read8(0xFF05) == 0x00 && bus.read8(0xFF06) == 0x00,
+          "DMG post-boot TIMA/TMA values");
+    check(bus.read8(0xFF07) == 0xF8, "DMG post-boot TAC value");
+    check(bus.read8(0xFF0F) == 0xE1, "DMG post-boot IF value");
+    check(bus.read8(0xFF10) == 0x80 && bus.read8(0xFF12) == 0xF3,
+          "DMG post-boot APU channel 1 values");
+    check(bus.read8(0xFF24) == 0x77 && bus.read8(0xFF25) == 0xF3 &&
+              bus.read8(0xFF26) == 0xF1,
+          "DMG post-boot APU mixer/master values");
+}
+
 void test_echo_ram(steamgb::MemoryBus& bus) {
     bus.write8(0xC123, 0xA5);
     check(bus.read8(0xE123) == 0xA5, "echo reads mirror WRAM");
@@ -71,7 +87,7 @@ void test_interrupts(steamgb::MemoryBus& bus) {
     bus.request_interrupt(steamgb::MemoryBus::Interrupt::timer);
     check(bus.read8(0xFF0F) == 0xE4, "interrupt request sets IF and reads unused bits high");
     bus.write8(0xFFFF, 0x15);
-    check(bus.read8(0xFFFF) == 0xF5, "interrupt enable register mapping");
+    check(bus.read8(0xFFFF) == 0x15, "IE unused high bits read as zero");
 }
 
 void test_joypad(steamgb::MemoryBus& bus) {
@@ -137,6 +153,7 @@ int main() {
     std::filesystem::remove(path);
 
     steamgb::MemoryBus bus(cartridge);
+    test_dmg_post_boot_register_snapshot(bus);
     test_address_mapping(bus);
     test_echo_ram(bus);
     test_interrupts(bus);

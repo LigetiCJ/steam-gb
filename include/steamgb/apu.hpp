@@ -25,6 +25,9 @@ public:
 
     explicit Apu(std::uint32_t sample_rate = kDefaultSampleRate);
 
+    /// Initialize the documented DMG boot-ROM handoff register/channel state.
+    void reset_dmg_post_boot() noexcept;
+
     /// Read/write an APU register in the FF10-FF3F range.
     /// Addresses outside that range read as FF and ignore writes.
     [[nodiscard]] std::uint8_t read(std::uint16_t address) const noexcept;

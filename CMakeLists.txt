@@ -10,6 +10,7 @@ include(CTest)
 
 option(STEAMGB_BUILD_APP "Build the SDL application shell" ON)
 option(STEAMGB_BUILD_TESTS "Build core tests" ${BUILD_TESTING})
+option(STEAMGB_BUILD_ROM_TEST_RUNNER "Build the development-only Mooneye ROM runner" OFF)
 
 add_library(steamgb_core
     src/core/apu.cpp
@@ -41,6 +42,16 @@ if(STEAMGB_BUILD_APP)
     target_compile_features(steam-gb PRIVATE cxx_std_20)
 endif()
 
+if(STEAMGB_BUILD_ROM_TEST_RUNNER)
+    add_executable(steamgb-mooneye-runner tools/mooneye_test_runner.cpp)
+    target_link_libraries(steamgb-mooneye-runner PRIVATE steamgb_core)
+    target_compile_features(steamgb-mooneye-runner PRIVATE cxx_std_20)
+
+    add_executable(steamgb-render-rom-frame tools/render_rom_frame.cpp)
+    target_link_libraries(steamgb-render-rom-frame PRIVATE steamgb_core)
+    target_compile_features(steamgb-render-rom-frame PRIVATE cxx_std_20)
+endif()
+
 if(STEAMGB_BUILD_TESTS)
     add_executable(steamgb_core_tests
         tests/core_tests.cpp
@@ -55,6 +66,13 @@ if(STEAMGB_BUILD_TESTS)
     target_link_libraries(steamgb_memory_bus_tests PRIVATE steamgb_core)
     target_compile_features(steamgb_memory_bus_tests PRIVATE cxx_std_20)
     add_test(NAME steamgb_memory_bus_tests COMMAND steamgb_memory_bus_tests)
+
+    add_executable(steamgb_oam_dma_arbitration_tests
+        tests/oam_dma_arbitration_tests.cpp
+    )
+    target_link_libraries(steamgb_oam_dma_arbitration_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_oam_dma_arbitration_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_oam_dma_arbitration_tests COMMAND steamgb_oam_dma_arbitration_tests)
 
     add_executable(steamgb_achievement_profile_tests
         tests/achievement_profile_tests.cpp
@@ -90,6 +108,13 @@ if(STEAMGB_BUILD_TESTS)
     target_link_libraries(steamgb_mbc3_tests PRIVATE steamgb_core)
     target_compile_features(steamgb_mbc3_tests PRIVATE cxx_std_20)
     add_test(NAME steamgb_mbc3_tests COMMAND steamgb_mbc3_tests)
+
+    add_executable(steamgb_mooneye_mbc5_tests
+        tests/mooneye_mbc5_tests.cpp
+    )
+    target_link_libraries(steamgb_mooneye_mbc5_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_mooneye_mbc5_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_mooneye_mbc5_tests COMMAND steamgb_mooneye_mbc5_tests)
 
     add_executable(steamgb_rom_execution_smoke_tests
         tests/rom_execution_smoke_tests.cpp
