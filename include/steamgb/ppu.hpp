@@ -154,6 +154,7 @@ private:
     std::uint8_t window_line_{};
     std::array<std::array<std::uint8_t, 3>, kWidth> dmg_pixel_palettes_{};
     std::array<bool, kWidth> dmg_pixel_bg_enabled_{};
+    std::array<bool, kWidth> dmg_pixel_obj_enabled_{};
     std::array<DmgPixel, kWidth> dmg_pixels_{};
     std::array<std::uint8_t, kWidth> dmg_obj_stall_{};
     struct DmgBgFetch {
@@ -173,6 +174,7 @@ private:
     std::size_t bgp_write_x_{kWidth};
     std::uint8_t bgp_output_{0xFC};
     bool dmg_bg_output_enabled_{true};
+    bool dmg_obj_off_overlap_{};
     Frame frame_{};
     Frame working_frame_{};
     bool frame_ready_{};

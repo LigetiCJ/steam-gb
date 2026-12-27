@@ -112,3 +112,5 @@ permission from the rights holder.
   `m3_lcdc_bg_en_change` still differs by four pixels. CGB compatibility
   mode uses the live background fetch stages as well; the CGB-C
   `m3_scx_high_5_bits` reference is down to 19 differing pixels.
+  Sampling the live sprite-output gate brings DMG `m3_lcdc_obj_en_change`
+  to two differing pixels and its variant to 98.

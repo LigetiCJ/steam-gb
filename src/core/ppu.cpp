@@ -297,8 +297,11 @@ std::uint8_t Ppu::write_register(
     case 0xFF40: {
         const bool was_enabled = lcd_enabled();
         const bool bg_was_enabled = (registers_[0] & 1U) != 0;
+        const bool obj_was_enabled = (registers_[0] & 2U) != 0;
         registers_[0] = value;
         const bool now_enabled = lcd_enabled();
+        dmg_obj_off_overlap_ = model_ == Model::dmg && mode_ == kStatMode3 &&
+            obj_was_enabled && (value & 2U) == 0 && dot_ + 1 == dmg_output_dot_;
         const bool bg_now_enabled = (value & 1U) != 0;
         // On DMG the first LCD column after an LCDC.0 transition still
         // sees the old plane gate. The change applies on the next column.
@@ -854,6 +857,10 @@ void Ppu::sample_dmg_palettes() noexcept {
     dmg_pixel_palettes_[dmg_output_x_] = {bgp_output_, obp0_, obp1_};
     dmg_pixel_bg_enabled_[dmg_output_x_] = dmg_bg_output_enabled_;
     dmg_bg_output_enabled_ = (registers_[0] & 1U) != 0;
+    // OBJ enable gates the pixel mux independently of the sprite fetch.
+    // On DMG, a falling enable takes effect after the next column.
+    dmg_pixel_obj_enabled_[dmg_output_x_] = (registers_[0] & 2U) != 0 || dmg_obj_off_overlap_;
+    dmg_obj_off_overlap_ = false;
     bgp_output_ = bgp_;
     if (mode_ == kStatMode0) {
         // Keep the existing STAT/access timing. The last LCD clocks can trail
@@ -971,7 +978,7 @@ void Ppu::render_scanline() noexcept {
         ++window_line_;
     }
 
-    if ((registers_[0] & 0x02U) == 0) {
+    if (native_color && (registers_[0] & 0x02U) == 0) {
         return;
     }
 
@@ -993,6 +1000,10 @@ void Ppu::render_scanline() noexcept {
     }
 
     for (std::size_t x = 0; x < kWidth; ++x) {
+        if (!native_color && !(x < dmg_output_x_
+                ? dmg_pixel_obj_enabled_[x] : (registers_[0] & 2U) != 0)) {
+            continue;
+        }
         const Sprite* winner = nullptr;
         std::uint8_t winner_color = 0;
         for (std::size_t i = 0; i < selected_count; ++i) {

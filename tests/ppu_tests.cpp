@@ -497,6 +497,22 @@ void test_dmg_background_fetch_stages() {
           "the OBJ-delayed BG map read sees live LCDC, coarse SCX and coarse SCY");
 }
 
+void test_dmg_object_gate_during_pixel_output() {
+    steamgb::Ppu ppu;
+    ppu.cpu_write_vram(0x8010, 0xFF);
+    ppu.cpu_write_oam(0xFE00, 16);
+    ppu.cpu_write_oam(0xFE01, 8);
+    ppu.cpu_write_oam(0xFE02, 1);
+    (void)ppu.write_register(0xFF40, 0x93);
+    (void)ppu.write_register(0xFF48, 0x0C);
+    (void)ppu.tick(4 + 111); // Pixel 5 follows the sprite fetch stall.
+    (void)ppu.cpu_write_register(0xFF40, 0x91);
+    (void)ppu.tick(144 * 456 - 111);
+    const auto frame = ppu.frame_rgba();
+    check(frame[5 * 4] == 0 && frame[6 * 4] == 0 && frame[7 * 4] == 255,
+          "LCDC.1 gates fetched sprite pixels after the DMG falling-edge overlap");
+}
+
 void test_window_and_sprite_rendering(steamgb::MemoryBus& bus) {
     bus.write8(0xFF40, 0);
     bus.write8(0x8000, 0x00); // BG tile 0 is color 0.
@@ -676,6 +692,7 @@ int main() {
     test_dmg_palette_changes_during_pixel_output();
     test_dmg_background_fetch_stages();
     test_dmg_background_gate_during_pixel_output();
+    test_dmg_object_gate_during_pixel_output();
     test_window_and_sprite_rendering(bus);
     test_obj_mode3_penalties(cartridge);
     test_oam_mode2_to_mode3_write_window();
