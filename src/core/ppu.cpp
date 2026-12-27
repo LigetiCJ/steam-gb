@@ -436,7 +436,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             // the line, extending mode 3 by the same number of dots. Each
             // selected OBJ can also stall the fetcher (Pan Docs, Rendering).
             const auto fine_scroll = registers_[3] & 0x07U;
-            if (model_ == Model::dmg) {
+            if (uses_dmg_palettes()) {
                 dmg_obj_stall_.fill(0);
                 dmg_output_dot_ = kMode2Dots + kDmgOutputDelay + fine_scroll;
             }
@@ -444,7 +444,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 kMode3End + fine_scroll + mode3_penalty());
             set_mode(kStatMode3, requests);
         }
-        if (model_ == Model::dmg && ly_ < kHeight &&
+        if (uses_dmg_palettes() && ly_ < kHeight &&
             dmg_output_x_ < kWidth && dot_ == dmg_output_dot_) {
             sample_dmg_palettes();
         }
@@ -708,7 +708,7 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
         }
         const auto stall = static_cast<std::uint8_t>(6 + wait_dots);
         penalty += stall;
-        if (model_ == Model::dmg) {
+        if (uses_dmg_palettes()) {
             // A fetch pauses the pixel clock at the object's left edge.
             // Offscreen-left objects delay the first visible column.
             if (sprite.x <= 0) {
@@ -723,7 +723,7 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
 
 void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
     mode_ = mode;
-    if (model_ == Model::dmg && mode == kStatMode2) {
+    if (uses_dmg_palettes() && mode == kStatMode2) {
         dmg_output_x_ = 0;
         bgp_write_x_ = kWidth;
     }
@@ -759,7 +759,15 @@ void Ppu::shade_dmg_pixel(std::size_t x) noexcept {
     const auto [color, palette] = dmg_pixels_[x];
     const auto index = static_cast<std::size_t>(palette);
     const auto shade = palette_shade(dmg_pixel_palettes_[x][index], color);
-    write_pixel(working_frame_, x, ly_, shade);
+    if (!cgb_compatibility_mode_) {
+        write_pixel(working_frame_, x, ly_, shade);
+    } else if (palette == DmgPalette::bg) {
+        write_color_pixel(working_frame_, x, ly_, cgb_color(bg_palette_data_, 0, shade));
+    } else {
+        const std::uint8_t obj_palette = palette == DmgPalette::obj1 ? 1 : 0;
+        write_color_pixel(working_frame_, x, ly_,
+                          cgb_color(obj_palette_data_, obj_palette, shade));
+    }
 }
 
 void Ppu::render_scanline() noexcept {
@@ -822,11 +830,10 @@ void Ppu::render_scanline() noexcept {
         }
         bg_colors[x] = color;
         bg_attributes[x] = attributes;
-        if (model_ == Model::cgb) {
+        if (native_color) {
             write_color_pixel(
                 working_frame_, x, ly_,
-                cgb_color(bg_palette_data_, attributes & 0x07U,
-                          cgb_compatibility_mode_ ? palette_shade(bgp_, color) : color)
+                cgb_color(bg_palette_data_, attributes & 0x07U, color)
             );
         } else {
             set_dmg_pixel(x, color, DmgPalette::bg);
@@ -917,15 +924,8 @@ void Ppu::render_scanline() noexcept {
                 continue;
             }
             const bool second_palette = (winner->attributes & 0x10U) != 0;
-            if (cgb_compatibility_mode_) {
-                const auto shade = palette_shade(
-                    second_palette ? obp1_ : obp0_, winner_color);
-                write_color_pixel(working_frame_, x, ly_,
-                                  cgb_color(obj_palette_data_, second_palette, shade));
-            } else {
-                set_dmg_pixel(x, winner_color,
-                              second_palette ? DmgPalette::obj1 : DmgPalette::obj0);
-            }
+            set_dmg_pixel(x, winner_color,
+                          second_palette ? DmgPalette::obj1 : DmgPalette::obj0);
         }
     }
 }

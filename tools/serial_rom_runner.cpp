@@ -86,9 +86,12 @@ int main(int argc, char** argv) {
         return 4;
     }
 
-    steamgb::MemoryBus bus(cartridge, model);
+    const bool compatibility = model == steamgb::Model::cgb &&
+                               (cartridge.header().cgb_flag & 0x80U) == 0;
+    steamgb::MemoryBus bus(cartridge, model, compatibility);
     steamgb::Cpu cpu;
-    if (model == steamgb::Model::cgb) cpu.reset_cgb();
+    if (compatibility) cpu.reset_cgb_compatibility(cartridge.cgb_compatibility_title_checksum());
+    else if (model == steamgb::Model::cgb) cpu.reset_cgb();
     else cpu.reset_dmg();
     std::uint64_t elapsed_cycles = 0;
     std::string serial_text;

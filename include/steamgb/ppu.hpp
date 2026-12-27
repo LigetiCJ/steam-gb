@@ -107,6 +107,9 @@ public:
 private:
     Model model_{Model::dmg};
     bool cgb_compatibility_mode_{};
+    [[nodiscard]] bool uses_dmg_palettes() const noexcept {
+        return model_ == Model::dmg || cgb_compatibility_mode_;
+    }
     void corrupt_oam_write(std::uint8_t row) noexcept;
     void corrupt_oam_read(std::uint8_t row) noexcept;
     void corrupt_oam_read_write(std::uint8_t row) noexcept;

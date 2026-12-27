@@ -72,9 +72,9 @@ permission from the rights holder.
   `steamgb-render-rom-frame <rom> breakpoint <output.ppm>` for screenshot
   tests that signal completion with `LD B,B`.
 - Mealybug tests specifically exercise mid-mode-3 effects. This PPU's initial
-  scanline renderer models SCX and OBJ timing penalties but not the pixel FIFO,
-  mid-line register effects, or window fetch penalty, so many Mealybug tests
-  are expected to fail until dot/FIFO timing is implemented.
+  scanline renderer models SCX and OBJ timing penalties and samples monochrome
+  palettes during pixel output. Tile and object fetches still use a scanline
+  snapshot, so effects that depend on the pixel FIFO remain incomplete.
 - `dmg-acid2` is a useful visual test, but no screenshot comparison is wired
   into CTest yet.
 - Preserve applicable upstream notices if test material is ever redistributed.
@@ -101,5 +101,6 @@ permission from the rights holder.
   checked visually. The LCD-off and out-of-bounds SRAM ROMs were also checked
   on DMG.
 - **Remaining raster differences:** at the Mealybug `LD B,B` breakpoint,
-  1/24 DMG-blob and 1/31 CGB-C reference images match exactly. The core still
-  draws scanlines from a register snapshot rather than a pixel FIFO.
+  1/24 DMG-blob and 1/31 CGB-C reference images match exactly. Sampling
+  palette changes during pixel output reduced DMG `m3_bgp_change` from
+  21,252 to 3,338 differing pixels, and CGB-C from 21,200 to 2,437.
