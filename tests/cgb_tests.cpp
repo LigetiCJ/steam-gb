@@ -131,6 +131,8 @@ void test_cgb_post_boot_profiles(steamgb::Cartridge& cartridge) {
               native.read8(0xFF74) == 0x00 &&
               native.read8(0xFF75) == 0x8F,
           "native CGB IR, WRAM, and undocumented registers start at handoff values");
+    check(native.read8(0xFF26) == 0xF0,
+          "native CGB APU reset uses the selected post-boot mode");
 
     steamgb::MemoryBus compatibility(
         cartridge, steamgb::Model::cgb, true);
@@ -141,6 +143,8 @@ void test_cgb_post_boot_profiles(steamgb::Cartridge& cartridge) {
               compatibility.read8(0xFF56) == 0xFF &&
               compatibility.read8(0xFF70) == 0xFF,
           "CGB compatibility startup masks native-only IO registers");
+    check(compatibility.read8(0xFF26) == 0xF1,
+          "CGB compatibility APU reset retains channel 1 activity");
     steamgb::MemoryBus cgb0(
         cartridge, steamgb::Model::cgb, true,
         steamgb::CgbRevision::cgb0);

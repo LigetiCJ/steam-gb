@@ -92,9 +92,11 @@ MemoryBus::MemoryBus(
         serial_.reset_post_boot(false);
     }
     interrupt_flags_ = 0x01; // VBlank IF is set at the DMG handoff.
-    // Integration point: use a revision/profile-aware CGB reset once the APU
-    // exposes reset_cgb_post_boot(cgb_revision_, cgb_compatibility_mode_).
-    apu_.reset_dmg_post_boot();
+    if (model_ == Model::cgb) {
+        apu_.reset_cgb_post_boot(cgb_revision_, cgb_compatibility_mode_);
+    } else {
+        apu_.reset_dmg_post_boot();
+    }
 }
 
 std::uint8_t MemoryBus::read8(std::uint16_t address) {

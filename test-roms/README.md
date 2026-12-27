@@ -80,8 +80,9 @@ permission from the rights holder.
   priority (plus the writable OPRI selector). Follow-up work now models the
   documented native-CGB and CGB compatibility-mode CPU/IO handoff values,
   KEY0's post-boot lock, HDMA, WRAM banking, and double-speed CPU/timer
-  operation. It still does not execute a CGB boot ROM or implement CGB-specific
-  APU behavior; CGB serial fast mode is also incomplete.
+  operation, and the initial revision-aware CGB APU behavior. It still does
+  not execute a CGB boot ROM; CGB serial fast mode and remaining CGB audio
+  differences are incomplete.
 - Preserve applicable upstream notices if test material is ever redistributed.
   The no-license Blargg/MBC3 tester assets must not be redistributed without
   permission. All test assets must remain separate from product ROMs and
@@ -123,6 +124,8 @@ claim of full compatibility.
   out-of-bounds SRAM ROMs rendered the documented all-white DMG pass screen.
 - **Blargg APU pass:** DMG sound singles `01`–`08` and `11` pass. The aggregate
   reports failures in tests `09`, `10`, and `12`.
+- **Blargg CGB APU pass:** all twelve `cgb_sound/rom_singles` tests pass with
+  `--model cgb`.
 - **Known failures / incomplete fidelity:** rerunning all 75 Mooneye acceptance
   ROMs gives the same 62 passes and 13 failures shown above: nine tests target
   other boot-model variants, and four exercise the known LCD-on/HBlank/sprite
@@ -136,8 +139,8 @@ claim of full compatibility.
   cannot yet align to channel-3's exact fetch T-cycle. Both Mooneye TIMA/TMA
   reload-write tests and Blargg `instr_timing.gb` now pass.
 - **Unverified / unsupported:** `interrupt_time.gb` requires CGB speed
-  switching and is not a DMG test. Mealybug image comparisons, Blargg CGB
-  sound, and MagenTests' HDMA case remain unsupported.
+  switching and is not a DMG test. Mealybug image comparisons and MagenTests'
+  HDMA case remain unsupported.
 
 ## Native CGB PPU milestone (2026-12-27)
 
@@ -171,6 +174,9 @@ claim of full compatibility.
   player input remains boot-duration-dependent.
 - **MagenTests `key0_lock_after_boot.gbc`:** the third-frame render is uniformly
   green (23,040 pixels), confirming that the post-boot KEY0 write is locked out.
+- **CGB APU reset:** MemoryBus selects the CGB hardware mode and seeds the
+  revision/compatibility-specific post-boot APU state; the CGB sound single ROMs
+  pass.
 The optional runner is built with `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`.
 `steamgb-mooneye-runner <test.gb>` recognizes the Mooneye breakpoint/register
 protocol. `steamgb-render-rom-frame <test.gb> <frames> <output.ppm>` produces
