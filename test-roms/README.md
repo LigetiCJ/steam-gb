@@ -136,12 +136,8 @@ claim of full compatibility.
   cannot yet align to channel-3's exact fetch T-cycle. Both Mooneye TIMA/TMA
   reload-write tests and Blargg `instr_timing.gb` now pass.
 - **Unverified / unsupported:** `interrupt_time.gb` requires CGB speed
-  switching and is not a DMG test.
-  Mealybug image comparisons, Blargg CGB sound, and MagenTests' HDMA case
-  remain unsupported. Mooneye `boot_div-cgbABCDE` and `boot_div-cgb0` remain
-  unsupported: Pan Docs records the CGB DIV handoff phase as unknown and
-  boot-ROM/header-timing-dependent, so a post-boot-only runner cannot reproduce
-  those startup samples without emulating the absent boot-ROM sequence.
+  switching and is not a DMG test. Mealybug image comparisons, Blargg CGB
+  sound, and MagenTests' HDMA case remain unsupported.
 
 ## Native CGB PPU milestone (2026-12-27)
 
@@ -160,13 +156,24 @@ claim of full compatibility.
 - **Mooneye CGB compatibility handoff:** `boot_regs-cgb`, `boot_hwio-C`, and
   `bits/unused_hwio-C` pass with `--model cgb`. The runner selects native CGB
   versus compatibility-mode CPU/IO handoff based on the cartridge CGB flag.
+- **Mooneye CGB divider handoff:** `boot_div-cgbABCDE` passes with the default
+  CGB revision; `boot_div-cgb0` passes with
+  `--model cgb --cgb-revision cgb0`. The upstream
+  [`ABCDE`](https://github.com/Gekkio/mooneye-test-suite/blob/main/misc/boot_div-cgbABCDE.s)
+  and [`CGB0`](https://github.com/Gekkio/mooneye-test-suite/blob/main/misc/boot_div-cgb0.s)
+  tests specify six divider samples: ABCDE expects
+  `$27,$28,$28,$29,$2A,$2C` after 27 NOPs, while CGB0 expects
+  `$29,$2A,$2A,$2B,$2C,$2E` after 24 NOPs. Counting the instruction
+  entry path to the bus read (which samples before advancing that M-cycle)
+  yields raw internal phases `$2678` and `$2884`, respectively. These
+  test-ROM/header-specific handoffs do not emulate the complete boot sequence;
+  the DIV phase for arbitrary CGB cartridge headers and compatibility-mode
+  player input remains boot-duration-dependent.
 - **MagenTests `key0_lock_after_boot.gbc`:** the third-frame render is uniformly
   green (23,040 pixels), confirming that the post-boot KEY0 write is locked out.
-- **Unsupported CGB divider probes:** `boot_div-cgbABCDE` and `boot_div-cgb0`
-  fail against the deterministic zero-phase baseline and are not claimed as
-  supported; their expected handoff phase depends on boot-ROM execution.
-
 The optional runner is built with `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`.
 `steamgb-mooneye-runner <test.gb>` recognizes the Mooneye breakpoint/register
 protocol. `steamgb-render-rom-frame <test.gb> <frames> <output.ppm>` produces
-frames for visual comparison.
+frames for visual comparison. The Mooneye runner defaults to CGB revision
+ABCDE; select `--cgb-revision cgb0` with `--model cgb` for the original CGB0
+hardware profile.

@@ -115,7 +115,8 @@ void test_dmg_register_isolation(steamgb::Cartridge& cartridge) {
 void test_cgb_post_boot_profiles(steamgb::Cartridge& cartridge) {
     steamgb::MemoryBus native(cartridge, steamgb::Model::cgb);
     check(native.read8(0xFF00) == 0xFF && native.read8(0xFF02) == 0x7F &&
-              native.read8(0xFF46) == 0x00,
+              native.read8(0xFF46) == 0x00 &&
+              native.read8(0xFF04) == 0x26,
           "native CGB starts with its joypad, serial, and DMA handoff values");
     check(native.read8(0xFF4D) == 0x7E && native.read8(0xFF4F) == 0xFE &&
               native.read8(0xFF51) == 0xFF &&
@@ -140,6 +141,11 @@ void test_cgb_post_boot_profiles(steamgb::Cartridge& cartridge) {
               compatibility.read8(0xFF56) == 0xFF &&
               compatibility.read8(0xFF70) == 0xFF,
           "CGB compatibility startup masks native-only IO registers");
+    steamgb::MemoryBus cgb0(
+        cartridge, steamgb::Model::cgb, true,
+        steamgb::CgbRevision::cgb0);
+    check(cgb0.read8(0xFF04) == 0x28,
+          "CGB0 starts with its revision-specific DIV handoff phase");
     check(compatibility.read8(0xFF68) == 0xC8 &&
               compatibility.read8(0xFF6A) == 0xD0 &&
               compatibility.read8(0xFF69) == 0xFF &&

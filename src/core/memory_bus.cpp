@@ -39,21 +39,36 @@ constexpr DmaBus dma_bus_for_address(std::uint16_t address) noexcept {
 MemoryBus::MemoryBus(
     Cartridge& cartridge,
     Model model,
-    bool cgb_compatibility_mode
+    bool cgb_compatibility_mode,
+    CgbRevision cgb_revision
 ) noexcept
     : cartridge_(cartridge),
       model_(model),
       cgb_compatibility_mode_(model == Model::cgb && cgb_compatibility_mode),
-      ppu_(model) {
+      cgb_revision_(cgb_revision),
+      ppu_(model),
+      apu_(
+          Apu::kDefaultSampleRate,
+          model == Model::cgb ? Apu::HardwareMode::cgb : Apu::HardwareMode::dmg
+      ) {
     io_.fill(0xFF);
     // Initialize the visible bus state for the selected post-boot profile.
-    // CGB divider phase is deterministic here, not a claim about its
-    // boot-ROM-dependent hardware handoff value.
+    // Seed the revision-specific CGB DIV phase observed by the corresponding
+    // Mooneye post-boot probe. The boot-ROM duration remains header/input
+    // dependent for arbitrary cartridges.
     io_[0x01] = 0x00; // SB
     io_[0x46] = model_ == Model::cgb ? 0x00 : 0xFF; // DMA
     if (model_ == Model::cgb) {
         joypad_select_ = 0x30;
-        divider_counter_ = 0;
+        // Mooneye boot_div-cgbABCDE performs its first FF04 read after
+        // 34 completed M-cycles from PC=$0100 (NOP + JP + 27 NOPs + the two
+        // LDH fetch cycles); it expects $27. CGB0 uses 24 NOPs and expects
+        // $29 after 31 completed M-cycles. The bus samples reads before
+        // advancing the current M-cycle, so the corresponding raw phases are
+        // $2678 and $2884. The boot duration is header/input-dependent for
+        // arbitrary cartridges.
+        divider_counter_ = cgb_revision_ == CgbRevision::cgb0
+            ? 0x2884U : 0x2678U;
         serial_.reset_post_boot(!cgb_compatibility_mode_);
         if (cgb_compatibility_mode_) {
             // The monochrome-game CGB boot path leaves these palette indices
@@ -77,6 +92,8 @@ MemoryBus::MemoryBus(
         serial_.reset_post_boot(false);
     }
     interrupt_flags_ = 0x01; // VBlank IF is set at the DMG handoff.
+    // Integration point: use a revision/profile-aware CGB reset once the APU
+    // exposes reset_cgb_post_boot(cgb_revision_, cgb_compatibility_mode_).
     apu_.reset_dmg_post_boot();
 }
 

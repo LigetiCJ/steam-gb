@@ -13,6 +13,12 @@
 
 namespace steamgb {
 
+/// CGB CPU revisions with distinct documented Mooneye DIV handoff behavior.
+enum class CgbRevision : std::uint8_t {
+    cgb0,
+    cgb_abcde,
+};
+
 /// A model-selectable memory map implementing the CPU's CpuBus interface.
 ///
 /// The bus does not own its cartridge; it must outlive this object. It
@@ -41,11 +47,12 @@ public:
         start,
     };
 
+    /// CGB compatibility mode selects the monochrome-cartridge boot handoff.
     explicit MemoryBus(
         Cartridge& cartridge,
         Model model = Model::dmg,
-        /// Apply CGB compatibility-mode IO visibility and handoff defaults.
-        bool cgb_compatibility_mode = false
+        bool cgb_compatibility_mode = false,
+        CgbRevision cgb_revision = CgbRevision::cgb_abcde
     ) noexcept;
 
     [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
@@ -73,6 +80,8 @@ private:
     Cartridge& cartridge_;
     Model model_{Model::dmg};
     bool cgb_compatibility_mode_{};
+    /// Retained for device-specific post-boot initialization (including APU).
+    CgbRevision cgb_revision_{CgbRevision::cgb_abcde};
     Ppu ppu_;
     Apu apu_{};
     SerialPort serial_{};
