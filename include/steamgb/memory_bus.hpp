@@ -55,6 +55,12 @@ public:
         CgbRevision cgb_revision = CgbRevision::cgb_abcde
     ) noexcept;
 
+    /// Seed a development handoff before the first CPU step. The PPU offset
+    /// is measured from its normal reset state, independently of CPU time.
+    void seed_post_boot_timing(
+        std::uint16_t divider, std::uint32_t ppu_dots = 0
+    ) noexcept;
+
     [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
     void write8(std::uint16_t address, std::uint8_t value) override;
     void tick(std::uint32_t t_cycles) override;

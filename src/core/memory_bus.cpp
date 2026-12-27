@@ -99,6 +99,16 @@ MemoryBus::MemoryBus(
     }
 }
 
+void MemoryBus::seed_post_boot_timing(
+    std::uint16_t divider, std::uint32_t ppu_dots
+) noexcept {
+    divider_counter_ = divider;
+    if (ppu_dots != 0) {
+        (void)ppu_.tick(ppu_dots);
+        (void)ppu_.consume_frame_ready();
+    }
+}
+
 std::uint8_t MemoryBus::read8(std::uint16_t address) {
     if (dma_blocks_cpu_address(address)) {
         return 0xFF;
