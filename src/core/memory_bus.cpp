@@ -115,8 +115,16 @@ MemoryBus::MemoryBus(
 }
 
 std::uint8_t MemoryBus::read8(std::uint16_t address) {
+    return read8_impl(address, Ppu::OamAccess::read);
+}
+
+std::uint8_t MemoryBus::read8_impl(
+    std::uint16_t address, Ppu::OamAccess access) {
     if (dma_blocks_cpu_address(address)) {
         return 0xFF;
+    }
+    if (address >= 0xFE00U && address <= 0xFEFFU) {
+        ppu_.cpu_oam_bus_access(access);
     }
     if (address < 0x8000U || (address >= 0xA000U && address <= 0xBFFFU)) {
         return cartridge_.read(address);
@@ -237,8 +245,16 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
 }
 
 void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
+    write8_impl(address, value, Ppu::OamAccess::write);
+}
+
+void MemoryBus::write8_impl(
+    std::uint16_t address, std::uint8_t value, Ppu::OamAccess access) {
     if (dma_blocks_cpu_address(address)) {
         return;
+    }
+    if (address >= 0xFE00U && address <= 0xFEFFU) {
+        ppu_.cpu_oam_bus_access(access);
     }
     if (address < 0x8000U || (address >= 0xA000U && address <= 0xBFFFU)) {
         cartridge_.write(address, value);
@@ -445,6 +461,37 @@ void MemoryBus::request_ppu_interrupts(std::uint8_t requests) noexcept {
     }
 }
 
+void MemoryBus::idu16(std::uint16_t address) {
+    if (address >= 0xFE00U && address <= 0xFEFFU) {
+        ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
+    }
+}
+
+std::uint8_t MemoryBus::read8_with_idu(
+    std::uint16_t address, std::uint16_t idu_address) {
+    const bool memory_oam = address >= 0xFE00U && address <= 0xFEFFU;
+    const bool idu_oam = idu_address >= 0xFE00U && idu_address <= 0xFEFFU;
+    if (idu_oam && !memory_oam) {
+        ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
+    }
+    const auto access = memory_oam
+        ? (idu_oam ? Ppu::OamAccess::read_write : Ppu::OamAccess::read)
+        : Ppu::OamAccess::none;
+    return read8_impl(address, access);
+}
+
+void MemoryBus::write8_with_idu(
+    std::uint16_t address, std::uint8_t value, std::uint16_t idu_address) {
+    const bool memory_oam = address >= 0xFE00U && address <= 0xFEFFU;
+    const bool idu_oam = idu_address >= 0xFE00U && idu_address <= 0xFEFFU;
+    if (idu_oam && !memory_oam) {
+        ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
+    }
+    const auto access = memory_oam
+        ? Ppu::OamAccess::write : Ppu::OamAccess::none;
+    write8_impl(address, value, access);
+}
+
 void MemoryBus::tick(std::uint32_t t_cycles) {
     // CPU bus writes precede their four-T-cycle advance. Keep the reload-cycle
     // indication available to the next bus operation, then expire it here.
@@ -541,9 +588,7 @@ void MemoryBus::write8_cycle_impl(
         // Resolve DMA bus ownership at the write strobe before allowing the
         // PPU's context-sensitive mode-2-to-3 permit check to commit the byte.
         if (!dma_blocks_cpu_address(address)) {
-            if (with_idu) {
-                idu16(idu_address);
-            }
+            ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
             ppu_.cpu_write_oam(address, value, context);
         }
         advance_t_cycles(1);

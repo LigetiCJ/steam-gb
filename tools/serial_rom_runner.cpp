@@ -25,17 +25,15 @@ std::optional<std::uint8_t> blargg_memory_status(
         return std::nullopt;
     }
 
+    const auto status = bus.read8(0xA000);
+    if (status == kBlarggRunning || status == 0xFFU) return std::nullopt;
     text.clear();
-    for (std::uint16_t offset = 0; offset < 0x100U; ++offset) {
+    for (std::uint16_t offset = 0; offset < 0x1FFCU; ++offset) {
         const auto character = bus.read8(static_cast<std::uint16_t>(0xA004U + offset));
         if (character == 0 || character == 0xFFU) {
             break;
         }
         text.push_back(static_cast<char>(character));
-    }
-    const auto status = bus.read8(0xA000);
-    if (status == 0x80U || status == 0xFFU) {
-        return std::nullopt;
     }
     return status;
 }
@@ -104,7 +102,7 @@ int main(int argc, char** argv) {
             serial_text.push_back(character);
             std::cout.put(character);
         }
-        std::cout.flush();
+        if (!bytes.empty()) std::cout.flush();
 
         if (serial_text.find("Passed") != std::string::npos) {
             std::cout << "\nPASS: serial output reported success after "

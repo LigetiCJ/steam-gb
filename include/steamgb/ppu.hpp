@@ -15,7 +15,7 @@ enum class Model : std::uint8_t {
 /// First-pass PPU. Models the LCD-enable startup phase, fine-SCX scrolling,
 /// and OBJ fetch penalties, but uses scanline rendering rather than a pixel
 /// FIFO; mid-line register effects and window timing penalties are not modeled. Also
-/// omits STAT-write/OAM-corruption quirks and line-153's LY reset. Starts at
+/// omits STAT-write quirks and line-153's LY reset. Starts at
 /// the documented DMG post-boot handoff state. STAT reads can carry a
 /// four-dot read-cycle context, and CPU register writes can carry their T4F
 /// phase, for edge-sensitive bus behavior.
@@ -53,6 +53,8 @@ public:
     };
 
     explicit Ppu(Model model = Model::dmg) noexcept;
+    enum class OamAccess : std::uint8_t { none, read, write, read_write };
+    void cpu_oam_bus_access(OamAccess access) noexcept;
 
     [[nodiscard]] std::uint8_t read_register(std::uint16_t address) const noexcept;
     [[nodiscard]] StatusReadContext begin_status_read() const noexcept;
@@ -104,6 +106,9 @@ public:
 
 private:
     Model model_{Model::dmg};
+    void corrupt_oam_write(std::uint8_t row) noexcept;
+    void corrupt_oam_read(std::uint8_t row) noexcept;
+    void corrupt_oam_read_write(std::uint8_t row) noexcept;
     static constexpr std::uint8_t kStatMode0 = 0;
     static constexpr std::uint8_t kStatMode1 = 1;
     static constexpr std::uint8_t kStatMode2 = 2;

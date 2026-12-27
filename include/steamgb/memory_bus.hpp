@@ -69,6 +69,12 @@ public:
     [[nodiscard]] bool double_speed() const noexcept { return double_speed_; }
     [[nodiscard]] std::uint32_t take_stall_cycles() override;
     void set_cpu_halted(bool halted) override;
+    void idu16(std::uint16_t address) override;
+    [[nodiscard]] std::uint8_t read8_with_idu(
+        std::uint16_t address, std::uint16_t idu_address) override;
+    void write8_with_idu(
+        std::uint16_t address, std::uint8_t value,
+        std::uint16_t idu_address) override;
     [[nodiscard]] std::span<const std::uint8_t> frame_rgba() const noexcept;
     [[nodiscard]] bool consume_frame_ready() noexcept;
     [[nodiscard]] std::vector<Apu::StereoSample> take_audio_samples();
@@ -133,6 +139,10 @@ private:
     std::uint8_t dma_index_{};
     bool dma_active_{};
 
+    [[nodiscard]] std::uint8_t read8_impl(
+        std::uint16_t address, Ppu::OamAccess access);
+    void write8_impl(
+        std::uint16_t address, std::uint8_t value, Ppu::OamAccess access);
     [[nodiscard]] std::uint8_t read_joypad() const noexcept;
     [[nodiscard]] std::uint8_t read_timer_control() const noexcept;
     [[nodiscard]] bool timer_input() const noexcept;

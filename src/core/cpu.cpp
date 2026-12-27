@@ -183,9 +183,15 @@ std::uint32_t Cpu::step(CpuBus& bus) {
         case 2: {
             const auto address = read_r16_mem(p);
             if (q == 0) {
-                write_bus(bus, address, registers_.a);
+                if (p == 2 || p == 3) {
+                    write_bus_with_idu(bus, address, registers_.a, address);
+                } else {
+                    write_bus(bus, address, registers_.a);
+                }
             } else {
-                registers_.a = read_bus(bus, address);
+                registers_.a = (p == 2 || p == 3)
+                    ? read_bus_with_idu(bus, address, address)
+                    : read_bus(bus, address);
             }
             if (p == 2) {
                 registers_.set_hl(static_cast<std::uint16_t>(address + 1U));
@@ -196,8 +202,9 @@ std::uint32_t Cpu::step(CpuBus& bus) {
         }
         case 3: {
             const auto value = read_r16(p);
-            write_r16(p, static_cast<std::uint16_t>(value + (q == 0 ? 1 : -1)));
+            bus.idu16(value);
             cycle(bus);
+            write_r16(p, static_cast<std::uint16_t>(value + (q == 0 ? 1 : -1)));
             break;
         }
         case 4: {
@@ -410,7 +417,6 @@ std::uint32_t Cpu::step(CpuBus& bus) {
             if (y <= 3U) { // CALL cc, a16
                 const auto address = fetch16(bus);
                 if (condition(y)) {
-                    cycle(bus);
                     push(bus, registers_.pc);
                     registers_.pc = address;
                 }
@@ -420,11 +426,9 @@ std::uint32_t Cpu::step(CpuBus& bus) {
             break;
         case 5:
             if (q == 0) { // PUSH
-                cycle(bus);
                 push(bus, read_r16_stack(p));
             } else if (p == 0) { // CALL a16
                 const auto address = fetch16(bus);
-                cycle(bus);
                 push(bus, registers_.pc);
                 registers_.pc = address;
             } else {
@@ -435,7 +439,6 @@ std::uint32_t Cpu::step(CpuBus& bus) {
             execute_alu(y, fetch8(bus));
             break;
         case 7: // RST
-            cycle(bus);
             push(bus, registers_.pc);
             registers_.pc = static_cast<std::uint16_t>(y * 8U);
             break;
@@ -487,7 +490,9 @@ void Cpu::write_bus_with_idu(
 }
 
 std::uint8_t Cpu::fetch_opcode(CpuBus& bus) {
-    const auto value = read_bus(bus, registers_.pc);
+    const auto value = halt_bug_
+        ? read_bus(bus, registers_.pc)
+        : read_bus_with_idu(bus, registers_.pc, registers_.pc);
     if (halt_bug_) {
         halt_bug_ = false;
     } else {
@@ -497,7 +502,7 @@ std::uint8_t Cpu::fetch_opcode(CpuBus& bus) {
 }
 
 std::uint8_t Cpu::fetch8(CpuBus& bus) {
-    const auto value = read_bus(bus, registers_.pc);
+    const auto value = read_bus_with_idu(bus, registers_.pc, registers_.pc);
     ++registers_.pc;
     return value;
 }
@@ -581,14 +586,20 @@ bool Cpu::condition(unsigned index) const noexcept {
 }
 
 void Cpu::push(CpuBus& bus, std::uint16_t value) {
+    const auto first_decrement = registers_.sp;
+    bus.idu16(first_decrement);
     --registers_.sp;
+    cycle(bus);
     write_bus(bus, registers_.sp, static_cast<std::uint8_t>(value >> 8U));
+    const auto second_decrement = registers_.sp;
     --registers_.sp;
-    write_bus(bus, registers_.sp, static_cast<std::uint8_t>(value));
+    write_bus_with_idu(
+        bus, registers_.sp, static_cast<std::uint8_t>(value),
+        second_decrement);
 }
 
 std::uint16_t Cpu::pop(CpuBus& bus) {
-    const auto low = read_bus(bus, registers_.sp);
+    const auto low = read_bus_with_idu(bus, registers_.sp, registers_.sp);
     ++registers_.sp;
     const auto high = read_bus(bus, registers_.sp);
     ++registers_.sp;
@@ -726,21 +737,26 @@ void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending) {
     ime_enable_delay_ = 0;
     halted_ = false;
     cycle(bus);
+    const auto first_decrement = registers_.sp;
+    bus.idu16(first_decrement);
+    --registers_.sp;
     cycle(bus);
 
     // The high byte is pushed first. If it lands on IE, dispatch selection
     // observes the changed enable bits; an empty enabled-request set cancels
     // the dispatch without acknowledging IF. The low-byte write happens after
     // this decision, so an IE change there cannot cancel the selected request.
-    --registers_.sp;
     write_bus(bus, registers_.sp,
               static_cast<std::uint8_t>(registers_.pc >> 8U));
     pending = static_cast<std::uint8_t>(
         bus.read8(kIe) & bus.read8(kIf) & kInterruptMask
     );
     if (pending == 0) {
+        const auto second_decrement = registers_.sp;
         --registers_.sp;
-        write_bus(bus, registers_.sp, static_cast<std::uint8_t>(registers_.pc));
+        write_bus_with_idu(
+            bus, registers_.sp, static_cast<std::uint8_t>(registers_.pc),
+            second_decrement);
         cycle(bus);
         registers_.pc = 0;
         return;
@@ -753,8 +769,11 @@ void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending) {
     bus.write8(kIf, static_cast<std::uint8_t>(
         bus.read8(kIf) & ~(1U << index)));
 
+    const auto second_decrement = registers_.sp;
     --registers_.sp;
-    write_bus(bus, registers_.sp, static_cast<std::uint8_t>(registers_.pc));
+    write_bus_with_idu(
+        bus, registers_.sp, static_cast<std::uint8_t>(registers_.pc),
+        second_decrement);
     cycle(bus);
     registers_.pc = static_cast<std::uint16_t>(0x0040U + index * 8U);
 }
