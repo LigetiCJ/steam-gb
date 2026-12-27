@@ -1,3 +1,4 @@
+#include "steamgb/battery_save.hpp"
 #include "steamgb/cartridge.hpp"
 #include "steamgb/cpu.hpp"
 #include "steamgb/memory_bus.hpp"
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -16,6 +18,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace {
 
@@ -192,8 +195,12 @@ void render_frame(SDL_Renderer* renderer, SDL_Texture* texture) {
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::cerr << "Usage: steam-gb <game.gb|game.gbc>\n";
+    const bool import = argc == 4 || argc == 5;
+    const bool replace_save = argc == 5 && std::string_view(argv[4]) == "--replace-save";
+    if (argc != 2 && (!import || std::string_view(argv[2]) != "--import-save" ||
+                      (argc == 5 && !replace_save))) {
+        std::cerr << "Usage: steam-gb <game.gb|game.gbc> "
+                     "[--import-save <raw.sav> [--replace-save]]\n";
         return 2;
     }
 
@@ -213,7 +220,33 @@ int main(int argc, char** argv) {
               << "CGB-compatible: " << ((header.cgb_flag & 0x80U) != 0 ? "yes" : "no")
               << '\n'
               << "Header checksum: " << (header.header_checksum_valid ? "valid" : "invalid")
-              << '\n';
+               << '\n';
+
+    steamgb::BatterySave save(cartridge);
+    if (header.battery_backed && (header.ram_size != 0 || header.rtc_backed)) {
+        const std::unique_ptr<char, decltype(&SDL_free)> preference_path(
+            SDL_GetPrefPath("SteamGB", "SteamGB"), SDL_free);
+        if (!preference_path) {
+            std::cerr << "Could not resolve the save directory: " << SDL_GetError() << '\n';
+            return 1;
+        }
+        const std::string_view utf8(preference_path.get());
+        const auto save_root =
+            std::filesystem::path(std::u8string(utf8.begin(), utf8.end())) / "saves";
+        if (!save.open(save_root, error)) {
+            std::cerr << "Unable to load battery save: " << error << '\n';
+            return 1;
+        }
+        std::cout << "Battery save: " << save.path() << '\n';
+    }
+    if (import) {
+        std::cout << "Importing raw cartridge RAM for " << header.title
+                  << " (no RTC data in this format)\n";
+        if (!save.import_ram(argv[3], replace_save, error)) {
+            std::cerr << "Unable to import save: " << error << '\n';
+            return 1;
+        }
+    }
 
     const bool color = (header.cgb_flag & 0x80U) != 0;
     steamgb::MemoryBus bus(cartridge, color ? steamgb::Model::cgb : steamgb::Model::dmg);
@@ -275,6 +308,8 @@ int main(int argc, char** argv) {
         bool running = true;
         bool runtime_error = false;
         auto previous_time = std::chrono::steady_clock::now();
+        auto next_autosave = previous_time + std::chrono::seconds(5);
+        bool autosave_failed = false;
         long double cycle_budget = 0.0L;
 
         while (running) {
@@ -350,6 +385,16 @@ int main(int argc, char** argv) {
 
             push_audio_samples(bus, audio_stream);
 
+            if (now >= next_autosave) {
+                next_autosave = now + std::chrono::seconds(5);
+                if (!save.flush(error)) {
+                    if (!autosave_failed) std::cerr << "Autosave failed: " << error << '\n';
+                    autosave_failed = true;
+                } else {
+                    autosave_failed = false;
+                }
+            }
+
             if (!running) {
                 break;
             }
@@ -383,6 +428,10 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (!save.flush(error)) {
+            std::cerr << "Unable to save cartridge data: " << error << '\n';
+            return 1;
+        }
         if (runtime_error) {
             return 1;
         }

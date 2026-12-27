@@ -40,8 +40,24 @@ The SDL runtime selects DMG or CGB from the cartridge header and starts from
 the corresponding post-boot state. It paces emulation against the 4,194,304 Hz
 base clock, uploads completed 160×144 RGBA frames, and queues optional SDL3
 audio. CGB rendering, banked memory, speed switching, and VRAM DMA are
-implemented. Mid-scanline rendering, save persistence, and some hardware
-quirks remain incomplete.
+implemented. Some mid-scanline rendering and hardware quirks remain incomplete.
+
+### Battery saves
+
+Battery-backed RAM and MBC3 RTC state load automatically. The app prints the
+per-ROM save path under the SDL user data directory and writes changes
+atomically every five seconds and on clean exit. A running RTC catches up when
+you reopen the game; a halted RTC stays halted.
+
+Import a raw cartridge RAM dump with:
+
+```sh
+./build/steam-gb path/to/game.gb --import-save path/to/dump.sav
+```
+
+The dump must be the cartridge's exact RAM size. Raw imports don't contain RTC
+state. If a save already exists, append `--replace-save` to explicitly replace
+its RAM; the app keeps a numbered backup and preserves the RTC.
 
 See [DESIGN.md](DESIGN.md) for architecture and milestones, and
 [docs/REFERENCES.md](docs/REFERENCES.md) for hardware documentation.

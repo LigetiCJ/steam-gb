@@ -20,6 +20,7 @@ add_library(steamgb_core
     src/core/ppu.cpp
     src/core/serial.cpp
     src/services/achievement_profile.cpp
+    src/services/battery_save.cpp
 )
 
 target_include_directories(steamgb_core
@@ -58,6 +59,10 @@ if(STEAMGB_BUILD_ROM_TEST_RUNNER)
 endif()
 
 if(STEAMGB_BUILD_TESTS)
+    add_executable(steamgb_battery_save_tests tests/battery_save_tests.cpp)
+    target_link_libraries(steamgb_battery_save_tests PRIVATE steamgb_core)
+    add_test(NAME steamgb_battery_save_tests COMMAND steamgb_battery_save_tests)
+
     add_executable(steamgb_core_tests
         tests/core_tests.cpp
     )

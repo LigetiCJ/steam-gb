@@ -1,5 +1,6 @@
 #include "steamgb/cartridge.hpp"
 
+#include <algorithm>
 #include <fstream>
 #include <utility>
 
@@ -23,19 +24,6 @@ constexpr std::array<std::uint8_t, 48> kNintendoLogo{
     0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
 };
 constexpr std::size_t kMbc1MulticartHeaderBank = 0x10;
-
-bool increment_rtc_counter(
-    std::uint8_t& counter, std::uint8_t rollover, std::uint8_t mask
-) noexcept {
-    // Only the normal rollover carries. Out-of-range values count up to
-    // the register's bit-width wrap without incrementing the next counter.
-    if (++counter == rollover) {
-        counter = 0;
-        return true;
-    }
-    counter &= mask;
-    return false;
-}
 
 std::size_t declared_rom_size(std::uint8_t code) {
     if (code <= 0x08) {
@@ -503,26 +491,89 @@ void Cartridge::tick(std::uint32_t t_cycles) noexcept {
     mbc3_rtc_cycle_remainder_ = static_cast<std::uint32_t>(
         accumulated % kRtcCyclesPerSecond
     );
-    for (std::uint64_t seconds = 0; seconds < elapsed_seconds; ++seconds) {
-        if (!increment_rtc_counter(mbc3_rtc_[0], 60, kRtcRegisterMasks[0]) ||
-            !increment_rtc_counter(mbc3_rtc_[1], 60, kRtcRegisterMasks[1]) ||
-            !increment_rtc_counter(mbc3_rtc_[2], 24, kRtcRegisterMasks[2])) {
-            continue;
-        }
-        auto day = static_cast<std::uint16_t>(
-            mbc3_rtc_[3] | ((mbc3_rtc_[4] & 0x01U) << 8U)
-        );
-        if (day == 0x01FFU) {
-            day = 0;
-            mbc3_rtc_[4] |= 0x80U;
-        } else {
-            ++day;
-        }
-        mbc3_rtc_[3] = static_cast<std::uint8_t>(day & 0xFFU);
-        mbc3_rtc_[4] = static_cast<std::uint8_t>(
-            (mbc3_rtc_[4] & 0xC0U) | ((day >> 8U) & 0x01U)
-        );
+    if (elapsed_seconds != 0) advance_rtc_seconds(elapsed_seconds);
+}
+
+std::uint64_t Cartridge::rom_identifier() const noexcept {
+    // Stable content identifier for local saves; independent of the ROM path.
+    std::uint64_t id = 14695981039346656037ULL;
+    for (const auto byte : rom_) {
+        id = (id ^ byte) * 1099511628211ULL;
     }
+    return id;
+}
+
+std::vector<std::uint8_t> Cartridge::battery_data() const {
+    if (!header_.battery_backed) return {};
+    auto data = ram_;
+    if (header_.rtc_backed) {
+        data.insert(data.end(), mbc3_rtc_.begin(), mbc3_rtc_.end());
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            data.push_back(static_cast<std::uint8_t>(mbc3_rtc_cycle_remainder_ >> shift));
+        }
+    }
+    return data;
+}
+
+bool Cartridge::import_battery_ram(std::span<const std::uint8_t> data) noexcept {
+    if (!header_.battery_backed || ram_.empty() || data.size() != ram_.size()) return false;
+    if (header_.mapper == MapperType::mbc2) {
+        std::transform(data.begin(), data.end(), ram_.begin(),
+                       [](std::uint8_t byte) { return static_cast<std::uint8_t>(byte & 0x0FU); });
+    } else {
+        std::copy(data.begin(), data.end(), ram_.begin());
+    }
+    return true;
+}
+
+bool Cartridge::restore_battery_data(std::span<const std::uint8_t> data) noexcept {
+    const auto ram_size = ram_.size();
+    if (!header_.battery_backed ||
+        data.size() != ram_size + (header_.rtc_backed ? 9 : 0)) return false;
+    if (header_.rtc_backed) {
+        const auto rtc = data.subspan(ram_size);
+        std::uint32_t fraction = 0;
+        for (unsigned i = 0; i < 4; ++i) {
+            fraction |= static_cast<std::uint32_t>(rtc[5 + i]) << (8 * i);
+        }
+        if (fraction >= kRtcCyclesPerSecond) return false;
+        for (std::size_t i = 0; i < mbc3_rtc_.size(); ++i) {
+            if ((rtc[i] & kRtcRegisterMasks[i]) != rtc[i]) return false;
+        }
+        std::copy_n(rtc.begin(), mbc3_rtc_.size(), mbc3_rtc_.begin());
+        mbc3_rtc_cycle_remainder_ = fraction;
+        mbc3_rtc_latch_valid_ = false;
+        mbc3_latch_write_ = 0;
+    }
+    if (ram_size != 0) (void)import_battery_ram(data.first(ram_size));
+    return true;
+}
+
+void Cartridge::advance_rtc_seconds(std::uint64_t seconds) noexcept {
+    if (!header_.rtc_backed || (mbc3_rtc_[4] & 0x40U) != 0) return;
+    const auto advance_counter = [](std::uint8_t& counter, std::uint64_t ticks,
+                                    unsigned rollover, unsigned capacity) {
+        // Out-of-range register values wrap without carrying, as in tick().
+        if (counter >= rollover) {
+            const auto to_wrap = capacity - counter;
+            if (ticks < to_wrap) {
+                counter = static_cast<std::uint8_t>(counter + ticks);
+                return std::uint64_t{0};
+            }
+            ticks -= to_wrap;
+            counter = 0;
+        }
+        const auto partial = counter + ticks % rollover;
+        counter = static_cast<std::uint8_t>(partial % rollover);
+        return ticks / rollover + partial / rollover;
+    };
+    const auto minutes = advance_counter(mbc3_rtc_[0], seconds, 60, 64);
+    const auto hours = advance_counter(mbc3_rtc_[1], minutes, 60, 64);
+    const auto days = advance_counter(mbc3_rtc_[2], hours, 24, 32);
+    const auto day = mbc3_rtc_[3] + ((mbc3_rtc_[4] & 1U) << 8U) + days;
+    mbc3_rtc_[3] = static_cast<std::uint8_t>(day);
+    mbc3_rtc_[4] = static_cast<std::uint8_t>(
+        (mbc3_rtc_[4] & 0xC0U) | ((day >> 8U) & 1U) | (day >= 512 ? 0x80U : 0U));
 }
 
 const std::vector<std::uint8_t>& Cartridge::ram() const noexcept {

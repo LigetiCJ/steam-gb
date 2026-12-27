@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -48,6 +49,11 @@ public:
     [[nodiscard]] const std::vector<std::uint8_t>& ram() const noexcept;
     [[nodiscard]] std::vector<std::uint8_t>& ram() noexcept;
     [[nodiscard]] bool rumble_active() const noexcept;
+    [[nodiscard]] std::uint64_t rom_identifier() const noexcept;
+    [[nodiscard]] std::vector<std::uint8_t> battery_data() const;
+    [[nodiscard]] bool restore_battery_data(std::span<const std::uint8_t> data) noexcept;
+    [[nodiscard]] bool import_battery_ram(std::span<const std::uint8_t> data) noexcept;
+    void advance_rtc_seconds(std::uint64_t seconds) noexcept;
 
 private:
     CartridgeHeader header_;

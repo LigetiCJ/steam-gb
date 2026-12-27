@@ -1,0 +1,36 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace steamgb {
+
+class Cartridge;
+
+/// Owns the per-ROM save lock for one runtime session.
+class BatterySave final {
+public:
+    explicit BatterySave(Cartridge& cartridge) noexcept : cartridge_(cartridge) {}
+    ~BatterySave();
+    BatterySave(const BatterySave&) = delete;
+    BatterySave& operator=(const BatterySave&) = delete;
+
+    [[nodiscard]] bool open(const std::filesystem::path& root, std::string& error);
+    [[nodiscard]] bool import_ram(const std::filesystem::path& source,
+                                  bool replace, std::string& error);
+    [[nodiscard]] bool flush(std::string& error);
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+
+private:
+    Cartridge& cartridge_;
+    std::filesystem::path path_;
+    std::vector<std::uint8_t> last_data_;
+    std::uint64_t rom_id_{};
+    std::uint64_t last_wall_seconds_{};
+    std::intptr_t lock_{-1};
+    bool loaded_{};
+};
+
+} // namespace steamgb
