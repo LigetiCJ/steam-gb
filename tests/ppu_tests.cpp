@@ -373,6 +373,37 @@ void test_rendering(steamgb::MemoryBus& bus) {
     check(frame[4] == 170, "tile bit 7 is the leftmost pixel");
 }
 
+void test_dmg_palette_changes_during_pixel_output() {
+    steamgb::Ppu ppu;
+    ppu.cpu_write_vram(0x8010, 0xFF); // Sprite row is color 1.
+    ppu.cpu_write_oam(0xFE00, 16);    // Y=0.
+    ppu.cpu_write_oam(0xFE01, 16);    // X=8, with an 11-dot fetch stall.
+    ppu.cpu_write_oam(0xFE02, 1);
+    (void)ppu.write_register(0xFF40, 0x93);
+    (void)ppu.write_register(0xFF48, 0x04);
+
+    (void)ppu.tick(4); // Line 0, dot 0 after the post-boot VBlank handoff.
+    (void)ppu.write_register(0xFF47, 0x00);
+    (void)ppu.tick(100);
+    (void)ppu.cpu_write_register(0xFF47, 0x03); // x=6 becomes black.
+    (void)ppu.tick(1);
+    (void)ppu.cpu_write_register(0xFF47, 0x01); // x=7 samples $03 | $01.
+    check(ppu.read_register(0xFF47) == 0x01,
+          "BGP readback is independent of the LCD's one-column overlap");
+    (void)ppu.tick(9);
+    (void)ppu.cpu_write_register(0xFF48, 0x0C); // During the OBJ fetch stall.
+    (void)ppu.tick(5);
+    (void)ppu.cpu_write_register(0xFF48, 0x04); // Between sprite pixels x=9 and x=10.
+    (void)ppu.tick(144U * 456U - 115U);
+
+    const auto frame = ppu.frame_rgba();
+    check(frame[5U * 4U] == 255 && frame[6U * 4U] == 0 &&
+              frame[7U * 4U] == 0 && frame[16U * 4U] == 170,
+          "BGP changes shade only the columns emitted after each write");
+    check(frame[8U * 4U] == 0 && frame[9U * 4U] == 0 && frame[10U * 4U] == 170,
+          "OBJ fetch pauses palette sampling before the first sprite column");
+}
+
 void test_window_and_sprite_rendering(steamgb::MemoryBus& bus) {
     bus.write8(0xFF40, 0);
     bus.write8(0x8000, 0x00); // BG tile 0 is color 0.
@@ -534,6 +565,7 @@ int main() {
     test_scx_hblank_timing(bus);
     test_stat_and_vblank(bus);
     test_rendering(bus);
+    test_dmg_palette_changes_during_pixel_output();
     test_window_and_sprite_rendering(bus);
     test_obj_mode3_penalties(cartridge);
     test_oam_mode2_to_mode3_write_window();

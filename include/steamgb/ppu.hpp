@@ -12,11 +12,10 @@ enum class Model : std::uint8_t {
     cgb,
 };
 
-/// First-pass PPU. Models the LCD-enable startup phase, fine-SCX scrolling,
-/// and OBJ fetch penalties, but uses scanline rendering rather than a pixel
-/// FIFO; mid-line register effects and window timing penalties are not modeled. Also
-/// omits STAT-write quirks. Starts at
-/// the documented DMG post-boot handoff state. STAT reads can carry a
+/// Models the LCD-enable startup phase, fine-SCX scrolling, OBJ fetch
+/// penalties, and DMG palette sampling at pixel output. Tile and object
+/// composition still uses a scanline renderer; fetch-time register changes and
+/// window timing penalties are not modeled. STAT reads can carry a
 /// four-dot read-cycle context, and CPU register writes can carry their T4F
 /// phase, for edge-sensitive bus behavior.
 class Ppu final {
@@ -119,6 +118,12 @@ private:
     static constexpr std::uint8_t kMode2Dots = 80;
     static constexpr std::uint16_t kMode3End = 252;
 
+    enum class DmgPalette : std::uint8_t { bg, obj0, obj1 };
+    struct DmgPixel {
+        std::uint8_t color;
+        DmgPalette palette;
+    };
+
     std::array<std::array<std::uint8_t, 0x2000>, 2> vram_{};
     std::array<std::uint8_t, 0x40> bg_palette_data_{};
     std::array<std::uint8_t, 0x40> obj_palette_data_{};
@@ -143,6 +148,13 @@ private:
     bool boot_handoff_vblank_{true};
     bool stat_line_{};
     std::uint8_t window_line_{};
+    std::array<std::array<std::uint8_t, 3>, kWidth> dmg_pixel_palettes_{};
+    std::array<DmgPixel, kWidth> dmg_pixels_{};
+    std::array<std::uint8_t, kWidth> dmg_obj_stall_{};
+    std::size_t dmg_output_x_{};
+    std::uint16_t dmg_output_dot_{};
+    std::size_t bgp_write_x_{kWidth};
+    std::uint8_t bgp_output_{0xFC};
     Frame frame_{};
     Frame working_frame_{};
     bool frame_ready_{};
@@ -150,7 +162,10 @@ private:
     [[nodiscard]] std::uint8_t stat_value() const noexcept;
     [[nodiscard]] std::uint8_t update_stat_line() noexcept;
     [[nodiscard]] bool cpu_oam_read_locked() const noexcept;
-    [[nodiscard]] std::uint16_t mode3_penalty() const noexcept;
+    [[nodiscard]] std::uint16_t mode3_penalty() noexcept;
+    void sample_dmg_palettes() noexcept;
+    void set_dmg_pixel(std::size_t x, std::uint8_t color, DmgPalette palette) noexcept;
+    void shade_dmg_pixel(std::size_t x) noexcept;
     void set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept;
     void render_scanline() noexcept;
     void clear_frame(Frame& frame) noexcept;

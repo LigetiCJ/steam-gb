@@ -11,6 +11,14 @@ namespace {
 constexpr std::uint8_t kVblankRequest = 0x01;
 constexpr std::uint8_t kStatRequest = 0x02;
 constexpr std::array<std::uint8_t, 4> kShadeValues{255, 170, 85, 0};
+constexpr std::array<std::uint8_t, 8> kDmgBootRegisteredMark{
+    0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C
+};
+
+// AVAP occurs about 1.5 dots before the coarse Mode 3 transition below.
+// The DMG LCD's first visible pixel clock follows AVAP by about 16 dots.
+// https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/pixel-clock.html
+constexpr std::uint16_t kDmgOutputDelay = 15;
 
 struct Sprite {
     int x{};
@@ -32,6 +40,13 @@ Ppu::Ppu(Model model, bool cgb_compatibility_mode) noexcept
     // LY's early reset. The exact boot-ROM hand-off dot varies; four remaining
     // dots is a deterministic approximation before ordinary line-0 mode 2.
     dot_ = 452;
+    if (model_ == Model::dmg) {
+        // The DMG boot ROM leaves the registered-mark tile at 0x8190 in
+        // VRAM. It uses only the low bitplane (color 1).
+        for (std::size_t row = 0; row < kDmgBootRegisteredMark.size(); ++row) {
+            vram_[0][0x190 + row * 2] = kDmgBootRegisteredMark[row];
+        }
+    }
     bg_palette_data_.fill(0xFF);
     obj_palette_data_.fill(0xFF);
     if (cgb_compatibility_mode_) {
@@ -288,6 +303,8 @@ std::uint8_t Ppu::write_register(
             boot_handoff_vblank_ = false;
             window_line_ = 0;
             coincidence_ = ly_ == registers_[4];
+            dmg_output_x_ = 0;
+            bgp_write_x_ = kWidth;
         }
         requests |= update_stat_line();
         break;
@@ -309,7 +326,21 @@ std::uint8_t Ppu::write_register(
             requests |= update_stat_line();
         }
         break;
-    case 0xFF47: bgp_ = value; break;
+    case 0xFF47:
+        bgp_output_ = value;
+        if (model_ == Model::dmg) {
+            // A repeated BGP write after a visible clock can leave old bits
+            // set at the next LCD edge. The overlap is confined to the write
+            // dot, so a stalled pixel clock does not carry it forward.
+            // https://ajoneil.github.io/dmg-timing-spec/registers/palette-latches.html
+            if (bgp_write_x_ < dmg_output_x_ && dmg_output_x_ < kWidth &&
+                dot_ + 1 == dmg_output_dot_) {
+                bgp_output_ |= bgp_;
+            }
+            bgp_write_x_ = dmg_output_x_;
+        }
+        bgp_ = value;
+        break;
     case 0xFF48: obp0_ = value; break;
     case 0xFF49: obp1_ = value; break;
     case 0xFF4A: wy_ = value; break;
@@ -404,11 +435,20 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             // Fine SCX scrolling discards up to seven pixels at the start of
             // the line, extending mode 3 by the same number of dots. Each
             // selected OBJ can also stall the fetcher (Pan Docs, Rendering).
+            const auto fine_scroll = registers_[3] & 0x07U;
+            if (model_ == Model::dmg) {
+                dmg_obj_stall_.fill(0);
+                dmg_output_dot_ = kMode2Dots + kDmgOutputDelay + fine_scroll;
+            }
             mode3_end_ = static_cast<std::uint16_t>(
-                kMode3End + (registers_[3] & 0x07U) + mode3_penalty()
-            );
+                kMode3End + fine_scroll + mode3_penalty());
             set_mode(kStatMode3, requests);
-        } else if (ly_ < kHeight && dot_ == mode3_end_) {
+        }
+        if (model_ == Model::dmg && ly_ < kHeight &&
+            dmg_output_x_ < kWidth && dot_ == dmg_output_dot_) {
+            sample_dmg_palettes();
+        }
+        if (mode_ == kStatMode3 && dot_ == mode3_end_) {
             render_scanline();
             set_mode(kStatMode0, requests);
         }
@@ -613,7 +653,7 @@ std::uint8_t Ppu::update_stat_line() noexcept {
     return rising ? kStatRequest : 0;
 }
 
-std::uint16_t Ppu::mode3_penalty() const noexcept {
+std::uint16_t Ppu::mode3_penalty() noexcept {
     if ((registers_[0] & 0x02U) == 0) {
         return 0;
     }
@@ -658,33 +698,68 @@ std::uint16_t Ppu::mode3_penalty() const noexcept {
         if (oam_x >= 168) {
             continue;
         }
-        if (oam_x == 0) {
-            // An OBJ at X=0 is wholly off-screen but always incurs the
-            // documented 11-dot initial fetch penalty. Further OBJs in the
-            // same BG tile only pay their six-dot fetch cost.
-            const int tile = (oam_x + scx) / 8;
-            penalty = static_cast<std::uint16_t>(
-                penalty + (tile == previous_tile ? 6 : 11)
-            );
-            previous_tile = tile;
-            continue;
-        }
-
         const int tile_position = oam_x + scx;
         const int tile = tile_position / 8;
         int wait_dots = 0;
         if (tile != previous_tile) {
-            wait_dots = std::max(0, 5 - (tile_position % 8));
+            // OAM X=0 costs 11 dots even though no object pixels are visible.
+            wait_dots = oam_x == 0 ? 5 : std::max(0, 5 - (tile_position % 8));
             previous_tile = tile;
         }
-        penalty = static_cast<std::uint16_t>(penalty + 6 + wait_dots);
+        const auto stall = static_cast<std::uint8_t>(6 + wait_dots);
+        penalty += stall;
+        if (model_ == Model::dmg) {
+            // A fetch pauses the pixel clock at the object's left edge.
+            // Offscreen-left objects delay the first visible column.
+            if (sprite.x <= 0) {
+                dmg_output_dot_ += stall;
+            } else {
+                dmg_obj_stall_[sprite.x] += stall;
+            }
+        }
     }
     return penalty;
 }
 
 void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
     mode_ = mode;
+    if (model_ == Model::dmg && mode == kStatMode2) {
+        dmg_output_x_ = 0;
+        bgp_write_x_ = kWidth;
+    }
     requests |= update_stat_line();
+}
+
+void Ppu::sample_dmg_palettes() noexcept {
+    // The CPU delivers its palette writes between dot advances, after the
+    // preceding LCD clock. Only visible clocks consume an output column.
+    dmg_pixel_palettes_[dmg_output_x_] = {bgp_output_, obp0_, obp1_};
+    bgp_output_ = bgp_;
+    if (mode_ == kStatMode0) {
+        // Keep the existing STAT/access timing. The last LCD clocks can trail
+        // that boundary; their color indices were composed at mode 3 exit.
+        shade_dmg_pixel(dmg_output_x_);
+    }
+    ++dmg_output_x_;
+    if (dmg_output_x_ < kWidth) {
+        dmg_output_dot_ += 1 + dmg_obj_stall_[dmg_output_x_];
+    }
+}
+
+void Ppu::set_dmg_pixel(
+    std::size_t x, std::uint8_t color, DmgPalette palette
+) noexcept {
+    dmg_pixels_[x] = {color, palette};
+    if (x < dmg_output_x_) {
+        shade_dmg_pixel(x);
+    }
+}
+
+void Ppu::shade_dmg_pixel(std::size_t x) noexcept {
+    const auto [color, palette] = dmg_pixels_[x];
+    const auto index = static_cast<std::size_t>(palette);
+    const auto shade = palette_shade(dmg_pixel_palettes_[x][index], color);
+    write_pixel(working_frame_, x, ly_, shade);
 }
 
 void Ppu::render_scanline() noexcept {
@@ -754,7 +829,7 @@ void Ppu::render_scanline() noexcept {
                           cgb_compatibility_mode_ ? palette_shade(bgp_, color) : color)
             );
         } else {
-            write_pixel(working_frame_, x, ly_, palette_shade(bgp_, color));
+            set_dmg_pixel(x, color, DmgPalette::bg);
         }
     }
     if (window_used) {
@@ -842,12 +917,14 @@ void Ppu::render_scanline() noexcept {
                 continue;
             }
             const bool second_palette = (winner->attributes & 0x10U) != 0;
-            const auto shade = palette_shade(second_palette ? obp1_ : obp0_, winner_color);
             if (cgb_compatibility_mode_) {
+                const auto shade = palette_shade(
+                    second_palette ? obp1_ : obp0_, winner_color);
                 write_color_pixel(working_frame_, x, ly_,
                                   cgb_color(obj_palette_data_, second_palette, shade));
             } else {
-                write_pixel(working_frame_, x, ly_, shade);
+                set_dmg_pixel(x, winner_color,
+                              second_palette ? DmgPalette::obj1 : DmgPalette::obj0);
             }
         }
     }
