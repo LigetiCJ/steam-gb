@@ -13,8 +13,8 @@ enum class Model : std::uint8_t {
 };
 
 /// Models the LCD-enable startup phase, fine-SCX scrolling, OBJ fetch
-/// penalties, DMG background tile fetches, and monochrome palette sampling at
-/// pixel output. Window and object composition still use a scanline renderer.
+/// penalties, DMG background/window tile fetches, and monochrome palette
+/// sampling at pixel output. Object composition still uses a scanline renderer.
 /// STAT reads carry a four-dot cycle context and CPU writes can carry their T4F
 /// phase for edge-sensitive bus behavior.
 class Ppu final {
@@ -110,7 +110,7 @@ private:
         return model_ == Model::dmg || cgb_compatibility_mode_;
     }
     bool window_y_triggered_{};
-    bool window_penalty_applied_{};
+    bool compat_window_penalty_applied_{};
     void corrupt_oam_write(std::uint8_t row) noexcept;
     void corrupt_oam_read(std::uint8_t row) noexcept;
     void corrupt_oam_read_write(std::uint8_t row) noexcept;
@@ -164,11 +164,20 @@ private:
         std::array<std::uint8_t, kWidth / 8 + 1> obj_stall{};
         Stage stage{Stage::map};
         std::uint16_t next_dot{};
-        std::uint8_t column{};
+        int left{};
         std::uint8_t fine_scroll{};
+        std::uint8_t window_column{};
         std::uint8_t tile{};
         std::uint8_t low_plane{};
+        bool window_restart{};
     } dmg_bg_fetch_;
+    bool dmg_window_active_{};
+    std::uint8_t dmg_window_x_{};
+    std::uint8_t dmg_window_pending_x_{};
+    std::uint16_t dmg_window_pending_dot_{};
+    std::uint16_t dmg_window_match_dot_{};
+    std::size_t dmg_window_stall_x_{kWidth};
+    std::uint16_t dmg_window_stall_{};
     std::size_t dmg_output_x_{};
     std::uint16_t dmg_output_dot_{};
     std::size_t bgp_write_x_{kWidth};
@@ -184,6 +193,8 @@ private:
     [[nodiscard]] bool cpu_oam_read_locked() const noexcept;
     [[nodiscard]] std::uint16_t mode3_penalty() noexcept;
     void fetch_dmg_bg() noexcept;
+    void tick_dmg_window() noexcept;
+    void start_dmg_window(std::uint8_t wx, std::uint16_t delay) noexcept;
     void sample_dmg_palettes() noexcept;
     void set_dmg_pixel(std::size_t x, std::uint8_t color, DmgPalette palette) noexcept;
     void shade_dmg_pixel(std::size_t x) noexcept;

@@ -625,6 +625,37 @@ void test_window_fetch_penalty() {
     check(ppu.mode() == 0, "HBlank begins after the six-dot window fetch stall");
 }
 
+void test_dmg_live_window_fetches() {
+    steamgb::Ppu ppu;
+    (void)ppu.write_register(0xFF40, 0);
+    (void)ppu.write_register(0xFF47, 0xE4);
+    (void)ppu.write_register(0xFF4B, 7);
+    ppu.cpu_write_vram(0x8000, 0xFF); // BG and low window map: color 1.
+    ppu.cpu_write_vram(0x8011, 0xFF); // High window map, row 0: color 2.
+    ppu.cpu_write_vram(0x8012, 0xFF); // High window map, row 1: color 3.
+    ppu.cpu_write_vram(0x8013, 0xFF);
+    for (std::uint16_t column = 0; column < 32; ++column) {
+        ppu.cpu_write_vram(0x9C00 + column, 1);
+    }
+    (void)ppu.write_register(0xFF40, 0xF1);
+    (void)ppu.tick(98); // Dot 100: first window map entry was already fetched.
+    (void)ppu.write_register(0xFF40, 0xB1);
+    (void)ppu.tick(8);
+    (void)ppu.write_register(0xFF40, 0xF1);
+    (void)ppu.tick(7);
+    (void)ppu.write_register(0xFF40, 0xD1); // Return to BG on the next tile.
+    (void)ppu.write_register(0xFF4B, 47);   // Let the window restart at x=40.
+    (void)ppu.tick(10);
+    (void)ppu.write_register(0xFF40, 0xF1);
+    (void)ppu.tick(456 * 144 - 125);
+
+    const auto frame = ppu.frame_rgba();
+    check(frame[0] == 85 && frame[8 * 4] == 170 && frame[16 * 4] == 85,
+          "window tiles retain the map selection at their individual fetches");
+    check(frame[32 * 4] == 170 && frame[40 * 4] == 0,
+          "LCDC.5 resumes BG fetches and a later WX match starts the next window row");
+}
+
 void test_apu_bus(steamgb::MemoryBus& bus) {
     check(bus.read8(0xFF26) == 0xF1,
           "fresh bus exposes the documented post-boot NR52 channel state");
@@ -682,6 +713,7 @@ int main() {
     test_stat_read_windows();
     test_last_vblank_line_ly();
     test_window_fetch_penalty();
+    test_dmg_live_window_fetches();
     test_lcd_on_cpu_write_phase();
     test_oam_lock_at_visible_line_boundary();
     test_scx_hblank_timing(bus);
