@@ -1,4 +1,5 @@
 #include "steamgb/apu.hpp"
+#include "steamgb/memory_bus.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -224,6 +225,81 @@ void test_length_register_writes_while_powered_off() {
     check_off_write(0xFF20, 0x3F, 0xFF21, 0x08, 0xFF23, 0x08);
 }
 
+void test_cgb_post_boot_profiles() {
+    steamgb::Apu cgb0(
+        steamgb::Apu::kDefaultSampleRate, steamgb::Apu::HardwareMode::cgb
+    );
+    cgb0.write(0xFF30, 0x5A);
+    cgb0.reset_cgb_post_boot(steamgb::CgbRevision::cgb0, false);
+    check(cgb0.read(0xFF26) == 0xF0,
+          "native CGB post-boot state has no active sound channel");
+    check(cgb0.read(0xFF12) == 0xF3 && cgb0.read(0xFF24) == 0x77 &&
+              cgb0.read(0xFF25) == 0xF3,
+          "CGB post-boot sound registers use documented handoff values");
+    check(cgb0.read(0xFF30) == 0x5A,
+          "CGB0 reset preserves wave RAM because its boot ROM leaves it untouched");
+
+    steamgb::Apu cgb(
+        steamgb::Apu::kDefaultSampleRate, steamgb::Apu::HardwareMode::cgb
+    );
+    cgb.reset_cgb_post_boot(steamgb::CgbRevision::cgb_abcde, false);
+    check(cgb.read(0xFF30) == 0x00 && cgb.read(0xFF31) == 0xFF,
+          "later CGB boot ROMs leave their documented alternating wave pattern");
+
+    steamgb::Apu compatibility(
+        steamgb::Apu::kDefaultSampleRate, steamgb::Apu::HardwareMode::cgb
+    );
+    compatibility.reset_cgb_post_boot(
+        steamgb::CgbRevision::cgb_abcde, true
+    );
+    check(compatibility.read(0xFF26) == 0xF1,
+          "CGB compatibility boot handoff retains channel 1 activity");
+}
+
+void test_cgb_length_behavior_across_power_off() {
+    steamgb::Apu apu(
+        steamgb::Apu::kDefaultSampleRate, steamgb::Apu::HardwareMode::cgb
+    );
+    power_on(apu);
+    apu.write(0xFF11, 0x3F);
+    apu.write(0xFF16, 0x3F);
+    apu.write(0xFF1B, 0xFF);
+    apu.write(0xFF20, 0x3F);
+    apu.write(0xFF26, 0x00);
+
+    // CGB ignores length writes while off. Power-up clears the counters, so
+    // the following triggers reload each channel to its maximum length.
+    apu.write(0xFF11, 0x3F);
+    apu.write(0xFF16, 0x3F);
+    apu.write(0xFF1B, 0xFF);
+    apu.write(0xFF20, 0x3F);
+    apu.tick(1'048'576);
+    power_on(apu);
+    apu.tick(16'384); // next step clocks length; triggers won't get an extra tick
+
+    apu.write(0xFF12, 0x08);
+    apu.write(0xFF14, 0xC0);
+    apu.write(0xFF17, 0x08);
+    apu.write(0xFF19, 0xC0);
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1E, 0xC0);
+    apu.write(0xFF21, 0x08);
+    apu.write(0xFF23, 0xC0);
+
+    apu.tick(8'192U + 62U * 16'384U);
+    check((apu.read(0xFF26) & 0x0BU) == 0x0BU,
+          "CGB off-state length writes are ignored and pulse/noise reload to 64");
+    apu.tick(16'384);
+    check((apu.read(0xFF26) & 0x0BU) == 0,
+          "CGB pulse/noise maximum lengths expire after 64 clocks");
+    apu.tick(191U * 16'384U);
+    check((apu.read(0xFF26) & 0x04U) != 0,
+          "CGB wave remains active through the final length count");
+    apu.tick(16'384);
+    check((apu.read(0xFF26) & 0x04U) == 0,
+          "CGB wave expires after 256 length clocks");
+}
+
 void test_active_wave_ram_access_and_corruption() {
     steamgb::Apu apu;
     power_on(apu);
@@ -257,6 +333,35 @@ void test_active_wave_ram_access_and_corruption() {
     check(apu.read(0xFF30) == 0x88 && apu.read(0xFF31) == 0x89 &&
               apu.read(0xFF32) == 0x8A && apu.read(0xFF33) == 0x8B,
           "active wave retrigger copies its aligned four-byte block to wave RAM start");
+}
+
+void test_cgb_active_wave_ram_access() {
+    steamgb::Apu apu(
+        steamgb::Apu::kDefaultSampleRate, steamgb::Apu::HardwareMode::cgb
+    );
+    power_on(apu);
+    for (std::uint16_t i = 0; i < 16; ++i) {
+        apu.write(static_cast<std::uint16_t>(0xFF30U + i),
+                  static_cast<std::uint8_t>(0x80U + i));
+    }
+    apu.write(0xFF1A, 0x80);
+    apu.write(0xFF1D, 0xFE);
+    apu.write(0xFF1E, 0x87);
+    check(apu.read(0xFF3F) == 0x80,
+          "CGB active wave RAM aliases the byte currently used by channel 3");
+    apu.tick(12);
+    check(apu.read(0xFF3F) == 0x80,
+          "CGB wave fetch phase keeps the prior byte visible at its reload edge");
+
+    // Unlike DMG, CGB has no active-wave retrigger corruption.
+    apu.tick(2);
+    check(apu.read(0xFF3F) == 0x81,
+          "CGB active wave RAM follows the channel's current fetch phase");
+    apu.write(0xFF1E, 0x87);
+    apu.write(0xFF1A, 0x00);
+    check(apu.read(0xFF30) == 0x80 && apu.read(0xFF31) == 0x81 &&
+              apu.read(0xFF32) == 0x82 && apu.read(0xFF33) == 0x83,
+          "CGB wave retrigger does not copy or corrupt wave RAM");
 }
 
 void test_pulse_sweep() {
@@ -316,7 +421,10 @@ int main() {
     test_length_state_while_powered_off();
     test_power_off_preserves_pulse2_and_wave_lengths();
     test_length_register_writes_while_powered_off();
+    test_cgb_post_boot_profiles();
+    test_cgb_length_behavior_across_power_off();
     test_active_wave_ram_access_and_corruption();
+    test_cgb_active_wave_ram_access();
     test_pulse_sweep();
     test_deterministic_samples_and_power_off();
     return failures == 0 ? 0 : 1;
