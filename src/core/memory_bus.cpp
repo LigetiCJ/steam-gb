@@ -666,8 +666,11 @@ std::uint8_t MemoryBus::wram_read(std::uint16_t address) const noexcept {
         return 0xFF;
     }
     const auto offset = static_cast<std::size_t>(address & 0x0FFFU);
-    if (address < 0xD000U || model_ != Model::cgb) {
+    if (address < 0xD000U) {
         return wram_[0][offset];
+    }
+    if (model_ != Model::cgb) {
+        return wram_[1][offset];
     }
     const auto bank = wram_bank_ == 0 ? 1U : wram_bank_;
     return wram_[bank][offset];
@@ -678,8 +681,10 @@ void MemoryBus::wram_write(std::uint16_t address, std::uint8_t value) noexcept {
         return;
     }
     const auto offset = static_cast<std::size_t>(address & 0x0FFFU);
-    if (address < 0xD000U || model_ != Model::cgb) {
+    if (address < 0xD000U) {
         wram_[0][offset] = value;
+    } else if (model_ != Model::cgb) {
+        wram_[1][offset] = value;
     } else {
         const auto bank = wram_bank_ == 0 ? 1U : wram_bank_;
         wram_[bank][offset] = value;
