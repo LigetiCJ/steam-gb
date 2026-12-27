@@ -497,6 +497,28 @@ void test_dmg_background_fetch_stages() {
           "the OBJ-delayed BG map read sees live LCDC, coarse SCX and coarse SCY");
 }
 
+void test_cgb_background_fetch_attributes() {
+    steamgb::Ppu ppu(steamgb::Model::cgb);
+    ppu.cpu_write_vram(0x8000, 0xFF);
+    ppu.write_cgb_register(0xFF4F, 1);
+    ppu.cpu_write_vram(0x8001, 0xFF);
+    ppu.cpu_write_vram(0x9C01, 0x09); // High map tile uses VRAM bank 1, palette 1.
+    ppu.write_cgb_register(0xFF4F, 0);
+    ppu.write_cgb_register(0xFF68, 0x82);
+    ppu.write_cgb_register(0xFF69, 0x1F);
+    ppu.write_cgb_register(0xFF69, 0);
+    ppu.write_cgb_register(0xFF68, 0x8C);
+    ppu.write_cgb_register(0xFF69, 0);
+    ppu.write_cgb_register(0xFF69, 0x7C);
+    (void)ppu.tick(4 + 90); // First map read is complete; the second is pending.
+    (void)ppu.write_register(0xFF40, 0x99);
+    (void)ppu.tick(144 * 456 - 90);
+    const auto frame = ppu.frame_rgba();
+    check(frame[0] == 255 && frame[1] == 0 && frame[2] == 0 &&
+              frame[32] == 0 && frame[33] == 0 && frame[34] == 255,
+          "CGB map, tile bank and palette are selected at the corresponding tile fetch");
+}
+
 void test_dmg_object_gate_during_pixel_output() {
     steamgb::Ppu ppu;
     ppu.cpu_write_vram(0x8010, 0xFF);
@@ -723,6 +745,7 @@ int main() {
     test_rendering(bus);
     test_dmg_palette_changes_during_pixel_output();
     test_dmg_background_fetch_stages();
+    test_cgb_background_fetch_attributes();
     test_dmg_background_gate_during_pixel_output();
     test_dmg_object_gate_during_pixel_output();
     test_window_and_sprite_rendering(bus);

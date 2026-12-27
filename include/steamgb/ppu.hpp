@@ -13,8 +13,8 @@ enum class Model : std::uint8_t {
 };
 
 /// Models the LCD-enable startup phase, fine-SCX scrolling, OBJ fetch
-/// penalties, monochrome background/window fetches, and live palette sampling.
-/// Object composition and native CGB rendering still use scanline snapshots.
+/// penalties, live background fetches, monochrome window fetches, and live
+/// palette sampling. Object composition still uses a scanline snapshot.
 /// STAT reads carry a four-dot cycle context and CPU writes can carry their T4F
 /// phase for edge-sensitive bus behavior.
 class Ppu final {
@@ -156,10 +156,11 @@ private:
     std::array<bool, kWidth> dmg_pixel_obj_enabled_{};
     std::array<DmgPixel, kWidth> dmg_pixels_{};
     std::array<std::uint8_t, kWidth> dmg_obj_stall_{};
-    struct DmgBgFetch {
+    struct BgFetch {
         enum class Stage : std::uint8_t { map, low, high };
 
         std::array<std::uint8_t, kWidth> colors{};
+        std::array<std::uint8_t, kWidth> attributes{};
         std::array<std::uint8_t, kWidth / 8 + 1> obj_stall{};
         Stage stage{Stage::map};
         std::uint16_t next_dot{};
@@ -168,8 +169,9 @@ private:
         std::uint8_t window_column{};
         std::uint8_t tile{};
         std::uint8_t low_plane{};
+        std::uint8_t tile_attributes{};
         bool window_restart{};
-    } dmg_bg_fetch_;
+    } bg_fetch_;
     bool dmg_window_active_{};
     std::uint8_t dmg_window_x_{};
     std::uint8_t dmg_window_pending_x_{};
@@ -191,7 +193,7 @@ private:
     [[nodiscard]] std::uint8_t update_stat_line() noexcept;
     [[nodiscard]] bool cpu_oam_read_locked() const noexcept;
     [[nodiscard]] std::uint16_t mode3_penalty() noexcept;
-    void fetch_dmg_bg() noexcept;
+    void fetch_bg() noexcept;
     void tick_dmg_window() noexcept;
     void start_dmg_window(std::uint8_t wx, std::uint16_t delay) noexcept;
     void sample_dmg_palettes() noexcept;

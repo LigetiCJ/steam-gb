@@ -489,18 +489,16 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 dmg_obj_stall_.fill(0);
                 dmg_output_dot_ = kMode2Dots + kDmgOutputDelay + fine_scroll;
             }
-            if (uses_dmg_palettes()) {
-                dmg_bg_fetch_.obj_stall.fill(0);
-                dmg_bg_fetch_.left = -static_cast<int>(fine_scroll);
-                dmg_bg_fetch_.fine_scroll = fine_scroll;
-                dmg_bg_fetch_.stage = DmgBgFetch::Stage::map;
-                dmg_bg_fetch_.next_dot = kMode2Dots + kDmgFirstVisibleTileReadDelay;
-                dmg_bg_fetch_.window_restart = false;
-                dmg_window_active_ = false;
-                dmg_window_x_ = 0;
-                dmg_window_pending_dot_ = 0;
-                dmg_window_stall_x_ = kWidth;
-            }
+            bg_fetch_.obj_stall.fill(0);
+            bg_fetch_.left = -static_cast<int>(fine_scroll);
+            bg_fetch_.fine_scroll = fine_scroll;
+            bg_fetch_.stage = BgFetch::Stage::map;
+            bg_fetch_.next_dot = kMode2Dots + kDmgFirstVisibleTileReadDelay;
+            bg_fetch_.window_restart = false;
+            dmg_window_active_ = false;
+            dmg_window_x_ = 0;
+            dmg_window_pending_dot_ = 0;
+            dmg_window_stall_x_ = kWidth;
             mode3_end_ = static_cast<std::uint16_t>(
                 kMode3End + fine_scroll + mode3_penalty());
             if (uses_dmg_palettes()) {
@@ -521,8 +519,8 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
         if (uses_dmg_palettes() && mode_ == kStatMode3 && dot_ == dmg_window_match_dot_) {
             tick_dmg_window();
         }
-        if (uses_dmg_palettes() && mode_ == kStatMode3 && dot_ == dmg_bg_fetch_.next_dot) {
-            fetch_dmg_bg();
+        if (mode_ == kStatMode3 && dot_ == bg_fetch_.next_dot) {
+            fetch_bg();
         }
         if (uses_dmg_palettes() && ly_ < kHeight &&
             dmg_output_x_ < kWidth && dot_ == dmg_output_dot_) {
@@ -807,13 +805,11 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
         }
         const auto stall = static_cast<std::uint8_t>(6 + wait_dots);
         penalty += stall;
-        if (uses_dmg_palettes()) {
-            // OBJ matching uses the OAM X coordinate, eight columns ahead
-            // of LCD output, while the next BG tile is being fetched.
-            const auto fetch_column = (oam_x + dmg_bg_fetch_.fine_scroll) / 8U;
-            if (fetch_column < dmg_bg_fetch_.obj_stall.size()) {
-                dmg_bg_fetch_.obj_stall[fetch_column] += stall;
-            }
+        // OBJ matching uses the OAM X coordinate, eight columns ahead
+        // of LCD output, while the next BG tile is being fetched.
+        const auto fetch_column = (oam_x + bg_fetch_.fine_scroll) / 8U;
+        if (fetch_column < bg_fetch_.obj_stall.size()) {
+            bg_fetch_.obj_stall[fetch_column] += stall;
         }
         if (uses_dmg_palettes()) {
             // A fetch pauses the pixel clock at the object's left edge.
@@ -828,41 +824,47 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
     return penalty;
 }
 
-void Ppu::fetch_dmg_bg() noexcept {
+void Ppu::fetch_bg() noexcept {
     // The map read and each bitplane have separate address stages. BG_MAP
     // and coarse SCX only affect the map read; SCY and LCDC.4 are live again
     // at each bitplane read. Fine SCX only controls the startup discard.
     // https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/fetcher.html
-    auto& fetch = dmg_bg_fetch_;
+    auto& fetch = bg_fetch_;
     const auto y = dmg_window_active_ ? window_line_
                                     : static_cast<std::uint8_t>(ly_ + registers_[2]);
     const auto bg_column = (fetch.left + fetch.fine_scroll) / 8;
-    if (fetch.stage == DmgBgFetch::Stage::map) {
+    if (fetch.stage == BgFetch::Stage::map) {
         const auto map_bit = dmg_window_active_ ? 0x40U : 0x08U;
         const auto map = (registers_[0] & map_bit) != 0 ? 0x1C00U : 0x1800U;
         const auto column = dmg_window_active_ ? fetch.window_column
                                               : bg_column + (registers_[3] >> 3U);
-        fetch.tile = vram_[0][map + (y / 8U) * 32U + (column & 31U)];
-        fetch.stage = DmgBgFetch::Stage::low;
+        const auto address = map + (y / 8U) * 32U + (column & 31U);
+        fetch.tile = vram_[0][address];
+        fetch.tile_attributes = uses_dmg_palettes() ? 0 : vram_[1][address];
+        fetch.stage = BgFetch::Stage::low;
         fetch.next_dot += 2;
         return;
     }
 
-    const auto row = tile_row_offset(fetch.tile, (registers_[0] & 0x10U) != 0, y & 7U);
-    if (fetch.stage == DmgBgFetch::Stage::low) {
-        fetch.low_plane = vram_[0][row];
-        fetch.stage = DmgBgFetch::Stage::high;
+    const auto attrs = fetch.tile_attributes;
+    const auto bank = (attrs >> 3U) & 1U;
+    const auto tile_y = (y & 7U) ^ ((attrs & 0x40U) ? 7U : 0U);
+    const auto row = tile_row_offset(fetch.tile, (registers_[0] & 0x10U) != 0, tile_y);
+    if (fetch.stage == BgFetch::Stage::low) {
+        fetch.low_plane = vram_[bank][row];
+        fetch.stage = BgFetch::Stage::high;
         fetch.next_dot += 2;
         return;
     }
 
-    const auto high_plane = vram_[0][row + 1U];
+    const auto high_plane = vram_[bank][row + 1U];
     for (int pixel = 0; pixel < 8; ++pixel) {
         const int x = fetch.left + pixel;
         if (x >= 0 && x < static_cast<int>(kWidth)) {
-            const auto bit = 7 - pixel;
+            const auto bit = (attrs & 0x20U) ? pixel : 7 - pixel;
             fetch.colors[x] = static_cast<std::uint8_t>(
                 ((fetch.low_plane >> bit) & 1U) | (((high_plane >> bit) & 1U) << 1U));
+            fetch.attributes[x] = attrs;
         }
     }
     // Like the line's startup fetch, the window restart closes after six
@@ -874,14 +876,14 @@ void Ppu::fetch_dmg_bg() noexcept {
     if (dmg_window_active_) {
         ++fetch.window_column;
     }
-    fetch.stage = DmgBgFetch::Stage::map;
+    fetch.stage = BgFetch::Stage::map;
     if (fetch.left >= static_cast<int>(kWidth)) {
         fetch.next_dot = 0;
     }
 }
 
 void Ppu::start_dmg_window(std::uint8_t wx, std::uint16_t delay) noexcept {
-    auto& fetch = dmg_bg_fetch_;
+    auto& fetch = bg_fetch_;
     dmg_window_active_ = true;
     dmg_window_pending_dot_ = 0;
     fetch.left = int(wx) + delay - 7;
@@ -899,7 +901,7 @@ void Ppu::start_dmg_window(std::uint8_t wx, std::uint16_t delay) noexcept {
         dmg_window_stall_ += fine_scroll != 0;
     }
     fetch.window_column = 0;
-    fetch.stage = DmgBgFetch::Stage::map;
+    fetch.stage = BgFetch::Stage::map;
     fetch.next_dot = dot_ + 2;
     fetch.window_restart = true;
     if (fetch.left <= 0) {
@@ -923,7 +925,7 @@ void Ppu::tick_dmg_window() noexcept {
     // visible pixel stream ends.
     const bool can_start = match && !dmg_window_active_ && wx_ < 162;
     const bool start = can_start && (registers_[0] & 0x20U) != 0;
-    auto& fetch = dmg_bg_fetch_;
+    auto& fetch = bg_fetch_;
     const int x = int(wx_) - 7;
     if (can_start && !start) {
         dmg_window_pending_x_ = wx_;
@@ -946,7 +948,7 @@ void Ppu::tick_dmg_window() noexcept {
         }
     }
     if (dmg_window_x_ == 0) {
-        dmg_window_match_dot_ += dmg_bg_fetch_.fine_scroll;
+        dmg_window_match_dot_ += bg_fetch_.fine_scroll;
     }
     ++dmg_window_x_;
     ++dmg_window_match_dot_;
@@ -1032,7 +1034,6 @@ void Ppu::render_scanline() noexcept {
     const int window_left = int(wx_) - 7;
     const bool unsigned_tiles = (registers_[0] & 0x10U) != 0;
     const bool window_map_high = (registers_[0] & 0x40U) != 0;
-    const bool bg_map_high = (registers_[0] & 0x08U) != 0;
     bool window_used = false;
     std::array<std::uint8_t, kWidth> bg_colors{};
     std::array<std::uint8_t, kWidth> bg_attributes{};
@@ -1046,42 +1047,26 @@ void Ppu::render_scanline() noexcept {
             window_used = true;
         }
         if (uses_dmg_palettes()) {
-            bg_colors[x] = dmg_bg_fetch_.colors[x];
+            bg_colors[x] = bg_fetch_.colors[x];
             set_dmg_pixel(x, bg_colors[x], DmgPalette::bg);
             continue;
         }
-        {
-            std::uint8_t pixel_x;
-            std::uint8_t pixel_y;
-            std::uint16_t map_base;
-            if (use_window) {
-                pixel_x = static_cast<std::uint8_t>(
-                    static_cast<int>(x) - window_left
-                );
-                pixel_y = window_line_;
-                map_base = window_map_high ? 0x1C00U : 0x1800U;
-            } else {
-                pixel_x = static_cast<std::uint8_t>(registers_[3] + x);
-                pixel_y = static_cast<std::uint8_t>(registers_[2] + ly_);
-                map_base = bg_map_high ? 0x1C00U : 0x1800U;
-            }
+        if (use_window) {
+            const auto pixel_x = static_cast<std::uint8_t>(static_cast<int>(x) - window_left);
+            const auto pixel_y = window_line_;
+            const auto map_base = window_map_high ? 0x1C00U : 0x1800U;
             const auto map_offset = static_cast<std::uint16_t>(
                 map_base + (pixel_y / 8U) * 32U + pixel_x / 8U
             );
             const auto tile = vram_[0][map_offset];
-            if (native_color) {
-                attributes = vram_[1][map_offset];
-                auto tile_x = static_cast<std::uint8_t>(pixel_x & 7U);
-                auto tile_y = static_cast<std::uint8_t>(pixel_y & 7U);
-                if ((attributes & 0x20U) != 0) tile_x = 7U - tile_x;
-                if ((attributes & 0x40U) != 0) tile_y = 7U - tile_y;
-                color = tile_pixel(
-                    tile, unsigned_tiles, tile_x, tile_y,
-                    static_cast<std::uint8_t>((attributes >> 3U) & 1U)
-                );
-            } else {
-                color = tile_pixel(tile, unsigned_tiles, pixel_x & 7U, pixel_y & 7U);
-            }
+            attributes = vram_[1][map_offset];
+            const auto tile_x = (pixel_x & 7U) ^ ((attributes & 0x20U) ? 7U : 0U);
+            const auto tile_y = (pixel_y & 7U) ^ ((attributes & 0x40U) ? 7U : 0U);
+            color = tile_pixel(tile, unsigned_tiles, tile_x, tile_y,
+                               static_cast<std::uint8_t>((attributes >> 3U) & 1U));
+        } else {
+            color = bg_fetch_.colors[x];
+            attributes = bg_fetch_.attributes[x];
         }
         bg_colors[x] = color;
         bg_attributes[x] = attributes;
