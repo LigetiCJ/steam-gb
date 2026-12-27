@@ -100,6 +100,8 @@ permission from the rights holder.
 - **MagenTests:** the CGB priority, HDMA, KEY0, LCD-off, and mapper ROMs were
   checked visually. The LCD-off and out-of-bounds SRAM ROMs were also checked
   on DMG.
+- **rtc3test v004:** basic (8/8), range (7/7), and sub-second writes (8/8)
+  passed on both DMG and CGB after selecting each screen with joypad input.
 - **Remaining raster differences:** at the Mealybug `LD B,B` breakpoint,
   1/24 DMG-blob and 1/31 CGB-C reference images match exactly. Sampling
   palette changes during pixel output reduced DMG `m3_bgp_change` from

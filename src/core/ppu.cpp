@@ -288,6 +288,7 @@ std::uint8_t Ppu::write_register(
             mode_ = kStatMode0;
             boot_handoff_vblank_ = false;
             window_line_ = 0;
+            window_y_triggered_ = false;
             clear_frame(frame_);
             clear_frame(working_frame_);
             frame_ready_ = false;
@@ -302,6 +303,8 @@ std::uint8_t Ppu::write_register(
             mode_ = kStatMode0;
             boot_handoff_vblank_ = false;
             window_line_ = 0;
+            window_y_triggered_ = wy_ == 0;
+            window_penalty_applied_ = false;
             coincidence_ = ly_ == registers_[4];
             dmg_output_x_ = 0;
             bgp_write_x_ = kWidth;
@@ -480,6 +483,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 // temporary 154 reached before this frame wrap.
                 coincidence_ = ly_ == registers_[4];
                 window_line_ = 0;
+                window_y_triggered_ = false;
                 set_mode(kStatMode2, requests);
             } else if (ly_ < kHeight) {
                 set_mode(kStatMode2, requests);
@@ -724,6 +728,8 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
 void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
     mode_ = mode;
     if (uses_dmg_palettes() && mode == kStatMode2) {
+        window_y_triggered_ = window_y_triggered_ || ly_ == wy_;
+        window_penalty_applied_ = false;
         dmg_output_x_ = 0;
         bgp_write_x_ = kWidth;
     }
@@ -731,6 +737,17 @@ void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
 }
 
 void Ppu::sample_dmg_palettes() noexcept {
+    // Switching the background fetcher to the window pauses output while it
+    // fetches the first tile. Use the live WX comparator at this pixel clock.
+    if (mode_ == kStatMode3 && !window_penalty_applied_ && window_y_triggered_ &&
+        (registers_[0] & 0x21U) == 0x21U && wx_ <= 166 &&
+        dmg_output_x_ == static_cast<std::size_t>(std::max(0, int(wx_) - 7))) {
+        window_penalty_applied_ = true;
+        constexpr std::uint16_t kWindowStartupDots = 6;
+        dmg_output_dot_ += kWindowStartupDots;
+        mode3_end_ += kWindowStartupDots;
+        return;
+    }
     // The CPU delivers its palette writes between dot advances, after the
     // preceding LCD clock. Only visible clocks consume an output column.
     dmg_pixel_palettes_[dmg_output_x_] = {bgp_output_, obp0_, obp1_};
@@ -778,7 +795,9 @@ void Ppu::render_scanline() noexcept {
     const bool native_color = model_ == Model::cgb && !cgb_compatibility_mode_;
     const bool bg_enabled = native_color || (registers_[0] & 0x01U) != 0;
     const bool window_enabled = bg_enabled && (registers_[0] & 0x20U) != 0 &&
-                                ly_ >= wy_ && wx_ <= 166;
+                                (uses_dmg_palettes() ? window_y_triggered_ : ly_ >= wy_) &&
+                                wx_ <= 166;
+    const int window_left = int(wx_) - 7;
     const bool unsigned_tiles = (registers_[0] & 0x10U) != 0;
     const bool window_map_high = (registers_[0] & 0x40U) != 0;
     const bool bg_map_high = (registers_[0] & 0x08U) != 0;
@@ -790,7 +809,6 @@ void Ppu::render_scanline() noexcept {
         std::uint8_t color = 0;
         std::uint8_t attributes = 0;
         bool use_window = false;
-        const int window_left = static_cast<int>(wx_) - 7;
         if (window_enabled && static_cast<int>(x) >= window_left) {
             use_window = true;
             window_used = true;

@@ -504,6 +504,18 @@ void test_last_vblank_line_ly() {
           "visible line zero starts only after the remaining VBlank dots");
 }
 
+void test_window_fetch_penalty() {
+    steamgb::Ppu ppu;
+    (void)ppu.write_register(0xFF40, 0);
+    (void)ppu.write_register(0xFF4A, 0);
+    (void)ppu.write_register(0xFF4B, 7);
+    (void)ppu.write_register(0xFF40, 0xB1);
+    (void)ppu.tick(255);
+    check(ppu.mode() == 3, "initial window fetch extends mode 3");
+    (void)ppu.tick(1);
+    check(ppu.mode() == 0, "HBlank begins after the six-dot window fetch stall");
+}
+
 void test_apu_bus(steamgb::MemoryBus& bus) {
     check(bus.read8(0xFF26) == 0xF1,
           "fresh bus exposes the documented post-boot NR52 channel state");
@@ -560,6 +572,7 @@ int main() {
     test_modes_and_access(bus);
     test_stat_read_windows();
     test_last_vblank_line_ly();
+    test_window_fetch_penalty();
     test_lcd_on_cpu_write_phase();
     test_oam_lock_at_visible_line_boundary();
     test_scx_hblank_timing(bus);

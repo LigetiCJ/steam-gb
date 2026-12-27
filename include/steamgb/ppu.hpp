@@ -14,8 +14,8 @@ enum class Model : std::uint8_t {
 
 /// Models the LCD-enable startup phase, fine-SCX scrolling, OBJ fetch
 /// penalties, and DMG palette sampling at pixel output. Tile and object
-/// composition still uses a scanline renderer; fetch-time register changes and
-/// window timing penalties are not modeled. STAT reads can carry a
+/// composition still uses a scanline renderer; fetch-time register changes
+/// are only partially modeled. STAT reads can carry a
 /// four-dot read-cycle context, and CPU register writes can carry their T4F
 /// phase, for edge-sensitive bus behavior.
 class Ppu final {
@@ -110,6 +110,8 @@ private:
     [[nodiscard]] bool uses_dmg_palettes() const noexcept {
         return model_ == Model::dmg || cgb_compatibility_mode_;
     }
+    bool window_y_triggered_{};
+    bool window_penalty_applied_{};
     void corrupt_oam_write(std::uint8_t row) noexcept;
     void corrupt_oam_read(std::uint8_t row) noexcept;
     void corrupt_oam_read_write(std::uint8_t row) noexcept;
