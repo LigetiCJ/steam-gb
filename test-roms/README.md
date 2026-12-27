@@ -106,7 +106,9 @@ permission from the rights holder.
 - **rtc3test v004:** basic (8/8), range (7/7), and sub-second writes (8/8)
   passed on both DMG and CGB after selecting each screen with joypad input.
 - **Remaining raster differences:** at the Mealybug `LD B,B` breakpoint,
-  9/24 DMG-blob and 1/31 CGB-C reference images match exactly. Live DMG
+  9/24 DMG-blob and 1/31 CGB-C reference images match exactly. Live
   background fetches make `m3_lcdc_bg_map_change`, `m3_scx_high_5_bits`,
   `m3_scy_change`, and `m3_lcdc_tile_sel_change` exact. DMG
-  `m3_lcdc_bg_en_change` still differs by four pixels.
+  `m3_lcdc_bg_en_change` still differs by four pixels. CGB compatibility
+  mode uses the live background fetch stages as well; the CGB-C
+  `m3_scx_high_5_bits` reference is down to 19 differing pixels.

@@ -470,7 +470,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 dmg_obj_stall_.fill(0);
                 dmg_output_dot_ = kMode2Dots + kDmgOutputDelay + fine_scroll;
             }
-            if (model_ == Model::dmg) {
+            if (uses_dmg_palettes()) {
                 dmg_bg_fetch_.obj_stall.fill(0);
                 dmg_bg_fetch_.column = 0;
                 dmg_bg_fetch_.fine_scroll = fine_scroll;
@@ -481,7 +481,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 kMode3End + fine_scroll + mode3_penalty());
             set_mode(kStatMode3, requests);
         }
-        if (model_ == Model::dmg && mode_ == kStatMode3 &&
+        if (uses_dmg_palettes() && mode_ == kStatMode3 &&
             dot_ == dmg_bg_fetch_.next_dot) {
             fetch_dmg_bg();
         }
@@ -761,7 +761,7 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
         }
         const auto stall = static_cast<std::uint8_t>(6 + wait_dots);
         penalty += stall;
-        if (model_ == Model::dmg) {
+        if (uses_dmg_palettes()) {
             // OBJ matching uses the OAM X coordinate, eight columns ahead
             // of LCD output, while the next BG tile is being fetched.
             const auto fetch_column = (oam_x + dmg_bg_fetch_.fine_scroll) / 8U;
@@ -918,7 +918,7 @@ void Ppu::render_scanline() noexcept {
             use_window = true;
             window_used = true;
         }
-        if (model_ == Model::dmg && !use_window) {
+        if (uses_dmg_palettes() && !use_window) {
             bg_colors[x] = dmg_bg_fetch_.colors[x];
             set_dmg_pixel(x, bg_colors[x], DmgPalette::bg);
             continue;
