@@ -106,14 +106,8 @@ permission from the rights holder.
 - **rtc3test v004:** basic (8/8), range (7/7), and sub-second writes (8/8)
   passed on both DMG and CGB after selecting each screen with joypad input.
 - **Remaining raster differences:** at the Mealybug `LD B,B` breakpoint,
-  18/24 DMG-blob and 1/31 CGB-C reference images match exactly. Live
-  background fetches make `m3_lcdc_bg_map_change`, `m3_scx_high_5_bits`,
-  `m3_scy_change`, and `m3_lcdc_tile_sel_change` exact. DMG
-  `m3_lcdc_bg_en_change` still differs by four pixels. CGB compatibility
-  mode uses the live background fetch stages as well; the CGB-C
-  `m3_scx_high_5_bits` reference is down to 19 differing pixels.
-  Sampling the live sprite-output gate brings DMG `m3_lcdc_obj_en_change`
-  to two differing pixels and its variant to 98.
-  The DMG window fetcher makes all 11 window references exact. CGB compatibility
-  mode's live window fetches bring `m3_lcdc_win_en_change_multiple` from
-  8,982 to 287 differing pixels.
+  all **24/24 DMG-blob** reference images match exactly. CGB-C remains at
+  **1/31 exact**. Compatibility mode's live background, window, and sprite
+  fetches reduced mismatches, but its timing still needs work. Four of the
+  published CGB-C window images are byte-identical across different ROMs;
+  the counts above use the upstream images as supplied.

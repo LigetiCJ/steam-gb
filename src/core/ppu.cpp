@@ -310,7 +310,7 @@ std::uint8_t Ppu::write_register(
         dmg_obj_off_overlap_ = model_ == Model::dmg && mode_ == kStatMode3 &&
             obj_was_enabled && (value & 2U) == 0 && dmg_output_x_ != 0 &&
             dot_ + 1 == dmg_output_dot_;
-        if (model_ == Model::dmg && mode_ == kStatMode3 && obj_was_enabled &&
+        if (uses_dmg_palettes() && mode_ == kStatMode3 && obj_was_enabled &&
             (value & 2U) == 0 && dmg_sprite_fetch_index_ < dmg_sprite_count_) {
             const auto& sprite = dmg_sprites_[dmg_sprite_fetch_index_];
             if (sprite.match_dot <= dot_ && dot_ < sprite.match_dot + sprite.stall) {
@@ -485,11 +485,11 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             }
             continue;
         }
-        if (model_ == Model::dmg && mode_ == kStatMode2 && (dot_ & 1U) == 0) {
+        if (uses_dmg_palettes() && mode_ == kStatMode2 && (dot_ & 1U) == 0) {
             select_sprite(dmg_sprites_, dmg_sprite_count_, dot_ / 2 - 1);
         }
         if (ly_ < kHeight && dot_ == kMode2Dots) {
-            if (model_ == Model::dmg && mode_ == kStatMode0) {
+            if (uses_dmg_palettes() && mode_ == kStatMode0) {
                 // Retain the coarse first-line OBJ schedule used on LCD
                 // startup, where there is no CPU-visible Mode 2 interval.
                 dmg_sprite_count_ = 0;
@@ -524,10 +524,8 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             dmg_window_stall_x_ = kWidth;
             mode3_end_ = static_cast<std::uint16_t>(
                 kMode3End + fine_scroll + mode3_penalty());
-            if (model_ == Model::dmg) {
-                dmg_sprite_fetch_index_ = 0;
-            }
             if (uses_dmg_palettes()) {
+                dmg_sprite_fetch_index_ = 0;
                 // WX=0 can match once the first BG fetch completes, before SCX
                 // gates the horizontal counter. The counter is seven pixels
                 // ahead of the visible columns, and this comparator sample
@@ -536,10 +534,10 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 dmg_output_dot_ += dmg_obj_stall_[0];
             }
         }
+        if (uses_dmg_palettes() && mode_ == kStatMode3 && dot_ >= kDmgFineScrollDot) {
+            fetch_dmg_sprite();
+        }
         if (model_ == Model::dmg && ly_ < kHeight) {
-            if (mode_ == kStatMode3 && dot_ >= kDmgFineScrollDot) {
-                fetch_dmg_sprite();
-            }
             if ((dot_ & 3U) == 0 && ly_ == wy_ && (registers_[0] & 0x20U) != 0) {
                 window_y_triggered_ = true;
             }
@@ -795,19 +793,19 @@ void Ppu::select_sprite(
 }
 
 std::uint16_t Ppu::mode3_penalty() noexcept {
-    if (model_ == Model::cgb && (registers_[0] & 0x02U) == 0) {
+    if (!uses_dmg_palettes() && (registers_[0] & 0x02U) == 0) {
         return 0;
     }
 
     ScanlineSprites cgb_sprites{};
     std::size_t cgb_count = 0;
-    if (model_ == Model::cgb) {
+    if (!uses_dmg_palettes()) {
         for (std::uint8_t index = 0; index < 40 && cgb_count < cgb_sprites.size(); ++index) {
             select_sprite(cgb_sprites, cgb_count, index);
         }
     }
-    auto& selected = model_ == Model::dmg ? dmg_sprites_ : cgb_sprites;
-    const auto selected_count = model_ == Model::dmg ? dmg_sprite_count_ : cgb_count;
+    auto& selected = uses_dmg_palettes() ? dmg_sprites_ : cgb_sprites;
+    const auto selected_count = uses_dmg_palettes() ? dmg_sprite_count_ : cgb_count;
 
     // OBJ fetches are scheduled left-to-right, with OAM index as the tie
     // breaker. Multiple objects in the same BG tile do not each pay the
@@ -839,7 +837,7 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
             previous_tile = tile;
         }
         const auto stall = static_cast<std::uint8_t>(6 + wait_dots);
-        if (model_ == Model::dmg) {
+        if (uses_dmg_palettes()) {
             // Sprite matching happens in the eight-pixel prelude to LCD
             // output. Fetching waits for the BG fetcher's drain phase.
             sprite.match_dot = kMode2Dots + 7 + oam_x + (scx & 7) + penalty;
@@ -1085,9 +1083,8 @@ void Ppu::tick_dmg_window() noexcept {
 void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
     mode_ = mode;
     if (uses_dmg_palettes() && mode == kStatMode2) {
-        if (model_ == Model::dmg) {
-            dmg_sprite_count_ = 0;
-        } else {
+        dmg_sprite_count_ = 0;
+        if (cgb_compatibility_mode_) {
             window_y_triggered_ = window_y_triggered_ || ly_ == wy_;
         }
         dmg_output_x_ = 0;
@@ -1217,13 +1214,13 @@ void Ppu::render_scanline() noexcept {
     const int height = (registers_[0] & 0x04U) != 0 ? 16 : 8;
     ScanlineSprites cgb_sprites{};
     std::size_t cgb_count = 0;
-    if (model_ == Model::cgb) {
+    if (native_color) {
         for (std::uint8_t index = 0; index < 40 && cgb_count < cgb_sprites.size(); ++index) {
             select_sprite(cgb_sprites, cgb_count, index);
         }
     }
-    const auto& selected = model_ == Model::dmg ? dmg_sprites_ : cgb_sprites;
-    const auto selected_count = model_ == Model::dmg ? dmg_sprite_fetch_index_ : cgb_count;
+    const auto& selected = native_color ? cgb_sprites : dmg_sprites_;
+    const auto selected_count = native_color ? cgb_count : dmg_sprite_fetch_index_;
 
     for (std::size_t x = 0; x < kWidth; ++x) {
         if (!native_color && !(x < dmg_output_x_
@@ -1247,16 +1244,13 @@ void Ppu::render_scanline() noexcept {
                 tile = static_cast<std::uint8_t>(tile + row / 8);
                 row %= 8;
             }
-            const auto color = model_ == Model::dmg
+            const auto color = !native_color
                 ? static_cast<std::uint8_t>(((sprite.low_plane >> (7 - column)) & 1U) |
                                             (((sprite.high_plane >> (7 - column)) & 1U) << 1U))
                 : tile_pixel(tile, true, static_cast<std::uint8_t>(column),
                                           static_cast<std::uint8_t>(row),
-                                          native_color
-                                              ? static_cast<std::uint8_t>(
-                                                    (sprite.attributes >> 3U) & 1U
-                                                )
-                                              : 0);
+                                          static_cast<std::uint8_t>(
+                                              (sprite.attributes >> 3U) & 1U));
             if (color == 0) {
                 continue;
             }
