@@ -1,0 +1,87 @@
+#pragma once
+
+#include <cstdint>
+
+namespace steamgb {
+
+class CpuBus {
+public:
+    virtual ~CpuBus() = default;
+    [[nodiscard]] virtual std::uint8_t read8(std::uint16_t address) = 0;
+    virtual void write8(std::uint16_t address, std::uint8_t value) = 0;
+    virtual void tick(std::uint32_t t_cycles) = 0;
+};
+
+struct CpuRegisters {
+    std::uint8_t a{};
+    std::uint8_t f{};
+    std::uint8_t b{};
+    std::uint8_t c{};
+    std::uint8_t d{};
+    std::uint8_t e{};
+    std::uint8_t h{};
+    std::uint8_t l{};
+    std::uint16_t sp{};
+    std::uint16_t pc{};
+
+    [[nodiscard]] std::uint16_t af() const noexcept;
+    [[nodiscard]] std::uint16_t bc() const noexcept;
+    [[nodiscard]] std::uint16_t de() const noexcept;
+    [[nodiscard]] std::uint16_t hl() const noexcept;
+
+    void set_af(std::uint16_t value) noexcept;
+    void set_bc(std::uint16_t value) noexcept;
+    void set_de(std::uint16_t value) noexcept;
+    void set_hl(std::uint16_t value) noexcept;
+};
+
+class Cpu {
+public:
+    static constexpr std::uint8_t kFlagZero = 0x80;
+    static constexpr std::uint8_t kFlagSubtract = 0x40;
+    static constexpr std::uint8_t kFlagHalfCarry = 0x20;
+    static constexpr std::uint8_t kFlagCarry = 0x10;
+
+    void reset_dmg() noexcept;
+    [[nodiscard]] std::uint32_t step(CpuBus& bus);
+
+    [[nodiscard]] const CpuRegisters& registers() const noexcept;
+    [[nodiscard]] CpuRegisters& registers() noexcept;
+    [[nodiscard]] bool interrupt_master_enabled() const noexcept;
+    [[nodiscard]] bool halted() const noexcept;
+    [[nodiscard]] bool stopped() const noexcept;
+    [[nodiscard]] bool locked() const noexcept;
+
+private:
+    CpuRegisters registers_{};
+    bool ime_{};
+    bool halted_{};
+    bool stopped_{};
+    bool locked_{};
+    bool halt_bug_{};
+    std::uint8_t ime_enable_delay_{};
+    std::uint32_t step_cycles_{};
+
+    void cycle(CpuBus& bus);
+    [[nodiscard]] std::uint8_t read_bus(CpuBus& bus, std::uint16_t address);
+    void write_bus(CpuBus& bus, std::uint16_t address, std::uint8_t value);
+    [[nodiscard]] std::uint8_t fetch_opcode(CpuBus& bus);
+    [[nodiscard]] std::uint8_t fetch8(CpuBus& bus);
+    [[nodiscard]] std::uint16_t fetch16(CpuBus& bus);
+    [[nodiscard]] std::uint8_t read_r8(CpuBus& bus, unsigned index);
+    void write_r8(CpuBus& bus, unsigned index, std::uint8_t value);
+    [[nodiscard]] std::uint16_t read_r16(unsigned index) const noexcept;
+    void write_r16(unsigned index, std::uint16_t value) noexcept;
+    [[nodiscard]] std::uint16_t read_r16_stack(unsigned index) const noexcept;
+    void write_r16_stack(unsigned index, std::uint16_t value) noexcept;
+    [[nodiscard]] std::uint16_t read_r16_mem(unsigned index) const noexcept;
+    [[nodiscard]] bool condition(unsigned index) const noexcept;
+    void push(CpuBus& bus, std::uint16_t value);
+    [[nodiscard]] std::uint16_t pop(CpuBus& bus);
+    void execute_cb(CpuBus& bus, std::uint8_t opcode);
+    void execute_alu(unsigned operation, std::uint8_t value) noexcept;
+    void service_interrupt(CpuBus& bus, std::uint8_t pending);
+    void finish_instruction() noexcept;
+};
+
+} // namespace steamgb

@@ -1,0 +1,87 @@
+#pragma once
+
+#include "steamgb/apu.hpp"
+#include "steamgb/cartridge.hpp"
+#include "steamgb/cpu.hpp"
+#include "steamgb/ppu.hpp"
+
+#include <array>
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace steamgb {
+
+/// A DMG memory map implementing the CPU's CpuBus interface.
+///
+/// The bus does not own its cartridge; it must outlive this object. It
+/// integrates the first-pass DMG PPU/APU and basic OAM DMA. Serial and
+/// CGB-specific behavior are not modeled; unimplemented I/O reads as 0xFF.
+class MemoryBus final : public CpuBus {
+public:
+    enum class Interrupt : std::uint8_t {
+        vblank = 0,
+        lcd_stat = 1,
+        timer = 2,
+        serial = 3,
+        joypad = 4,
+    };
+
+    enum class JoypadButton : std::uint8_t {
+        right,
+        left,
+        up,
+        down,
+        a,
+        b,
+        select,
+        start,
+    };
+
+    explicit MemoryBus(Cartridge& cartridge) noexcept;
+
+    [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
+    void write8(std::uint16_t address, std::uint8_t value) override;
+    void tick(std::uint32_t t_cycles) override;
+    [[nodiscard]] std::span<const std::uint8_t> frame_rgba() const noexcept;
+    [[nodiscard]] bool consume_frame_ready() noexcept;
+    [[nodiscard]] std::vector<Apu::StereoSample> take_audio_samples();
+
+    /// Set or clear an input button. JOYP reports pressed buttons as zero.
+    void set_joypad_button(JoypadButton button, bool pressed) noexcept;
+
+    /// Request one of the five DMG interrupts by setting its IF bit.
+    void request_interrupt(Interrupt interrupt) noexcept;
+
+private:
+    Cartridge& cartridge_;
+    Ppu ppu_{};
+    Apu apu_{};
+    std::array<std::uint8_t, 0x2000> wram_{};
+    std::array<std::uint8_t, 0x80> io_{};
+    std::array<std::uint8_t, 0x7F> hram_{};
+    std::uint8_t interrupt_flags_{};
+    std::uint8_t interrupt_enable_{};
+    std::uint8_t joypad_select_{0x30};
+    std::uint8_t joypad_buttons_{0xFF};
+    std::uint16_t divider_counter_{};
+    std::uint8_t timer_counter_{};
+    std::uint8_t timer_modulo_{};
+    std::uint8_t timer_control_{};
+    std::uint8_t timer_reload_delay_{};
+    std::uint16_t dma_source_{};
+    std::uint16_t dma_cycles_{};
+    std::uint8_t dma_index_{};
+    bool dma_active_{};
+
+    [[nodiscard]] std::uint8_t read_joypad() const noexcept;
+    [[nodiscard]] std::uint8_t read_timer_control() const noexcept;
+    [[nodiscard]] bool timer_input() const noexcept;
+    void update_timer_input(bool previous_input) noexcept;
+    void increment_timer() noexcept;
+    void update_joypad_interrupt(std::uint8_t previous_lines) noexcept;
+    [[nodiscard]] std::uint8_t dma_read(std::uint16_t address) const noexcept;
+    void tick_oam_dma() noexcept;
+};
+
+} // namespace steamgb

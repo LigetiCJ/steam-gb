@@ -1,0 +1,147 @@
+#include "steamgb/memory_bus.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+int failures = 0;
+
+void check(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAIL: " << message << '\n';
+        ++failures;
+    }
+}
+
+std::filesystem::path make_rom() {
+    auto path = std::filesystem::temp_directory_path() / "steamgb-memory-bus-test.gb";
+    std::vector<std::uint8_t> rom(0x8000U, 0);
+    rom[0x0000] = 0x35;
+    rom[0x4000] = 0x71;
+    rom[0x147] = 0x00;
+    rom[0x148] = 0x00;
+    rom[0x149] = 0x00;
+    std::uint8_t checksum = 0;
+    for (std::size_t address = 0x134; address <= 0x14C; ++address) {
+        checksum = static_cast<std::uint8_t>(checksum - rom[address] - 1U);
+    }
+    rom[0x14D] = checksum;
+    std::ofstream output(path, std::ios::binary);
+    output.write(
+        reinterpret_cast<const char*>(rom.data()),
+        static_cast<std::streamsize>(rom.size())
+    );
+    return path;
+}
+
+void test_address_mapping(steamgb::MemoryBus& bus) {
+    bus.write8(0x8000, 0x12);
+    bus.write8(0x9FFF, 0x23);
+    check(bus.read8(0x8000) == 0x12 && bus.read8(0x9FFF) == 0x23, "VRAM mapping");
+
+    bus.write8(0xC000, 0x34);
+    bus.write8(0xDFFF, 0x45);
+    check(bus.read8(0xC000) == 0x34 && bus.read8(0xDFFF) == 0x45, "WRAM mapping");
+
+    bus.write8(0xFE00, 0x56);
+    bus.write8(0xFE9F, 0x67);
+    check(bus.read8(0xFE00) == 0x56 && bus.read8(0xFE9F) == 0x67, "OAM mapping");
+    bus.write8(0xFEA0, 0x99);
+    check(bus.read8(0xFEA0) == 0xFF, "unusable memory reads as 0xFF");
+
+    bus.write8(0xFF80, 0x78);
+    bus.write8(0xFFFE, 0x89);
+    check(bus.read8(0xFF80) == 0x78 && bus.read8(0xFFFE) == 0x89, "HRAM mapping");
+}
+
+void test_echo_ram(steamgb::MemoryBus& bus) {
+    bus.write8(0xC123, 0xA5);
+    check(bus.read8(0xE123) == 0xA5, "echo reads mirror WRAM");
+    bus.write8(0xFDFF, 0x5A);
+    check(bus.read8(0xDDFF) == 0x5A, "echo writes mirror WRAM");
+}
+
+void test_interrupts(steamgb::MemoryBus& bus) {
+    bus.write8(0xFF0F, 0);
+    bus.request_interrupt(steamgb::MemoryBus::Interrupt::timer);
+    check(bus.read8(0xFF0F) == 0xE4, "interrupt request sets IF and reads unused bits high");
+    bus.write8(0xFFFF, 0x15);
+    check(bus.read8(0xFFFF) == 0xF5, "interrupt enable register mapping");
+}
+
+void test_joypad(steamgb::MemoryBus& bus) {
+    bus.write8(0xFF0F, 0);
+    bus.write8(0xFF00, 0x20); // Select the direction group.
+    bus.set_joypad_button(steamgb::MemoryBus::JoypadButton::right, true);
+    check((bus.read8(0xFF00) & 0x0FU) == 0x0E, "selected direction button is active low");
+    check((bus.read8(0xFF0F) & 0x10U) != 0, "button press requests joypad interrupt");
+
+    bus.write8(0xFF0F, 0);
+    bus.write8(0xFF00, 0x10); // Select the action group.
+    bus.set_joypad_button(steamgb::MemoryBus::JoypadButton::a, true);
+    check((bus.read8(0xFF00) & 0x0FU) == 0x0E, "selected action button is active low");
+    bus.write8(0xFF00, 0x30);
+    check((bus.read8(0xFF00) & 0x0FU) == 0x0F, "unselected buttons do not affect JOYP lines");
+}
+
+void test_timer_and_divider(steamgb::MemoryBus& bus) {
+    bus.write8(0xFF04, 0);
+    bus.tick(255);
+    check(bus.read8(0xFF04) == 0, "DIV upper byte remains zero before 256 cycles");
+    bus.tick(1);
+    check(bus.read8(0xFF04) == 1, "DIV advances once per 256 T-cycles");
+
+    bus.write8(0xFF0F, 0);
+    bus.write8(0xFF04, 0);
+    bus.write8(0xFF05, 0);
+    bus.write8(0xFF07, 0x05); // Enable, divider bit 3: one increment per 16 cycles.
+    bus.tick(15);
+    check(bus.read8(0xFF05) == 0, "TIMA waits for selected divider falling edge");
+    bus.tick(1);
+    check(bus.read8(0xFF05) == 1, "TIMA increments at selected divider frequency");
+
+    bus.write8(0xFF04, 0);
+    bus.write8(0xFF05, 0xFF);
+    bus.write8(0xFF06, 0x42);
+    bus.write8(0xFF0F, 0);
+    bus.tick(16);
+    check(bus.read8(0xFF05) == 0, "TIMA overflow enters pending reload");
+    bus.tick(4);
+    check(bus.read8(0xFF05) == 0x42, "TIMA reloads from TMA");
+    check((bus.read8(0xFF0F) & 0x04U) != 0, "timer reload requests timer interrupt");
+}
+
+void test_cartridge_passthrough(steamgb::MemoryBus& bus, steamgb::Cartridge& cartridge) {
+    check(bus.read8(0x0000) == cartridge.read(0x0000), "fixed cartridge ROM passes through bus");
+    check(bus.read8(0x4000) == cartridge.read(0x4000), "switchable cartridge ROM passes through bus");
+    bus.write8(0x0000, 0x0A); // No effect for ROM-only cartridge.
+    check(bus.read8(0x0000) == 0x35, "ROM writes are delegated to cartridge mapper");
+}
+
+} // namespace
+
+int main() {
+    const auto path = make_rom();
+    steamgb::Cartridge cartridge;
+    std::string error;
+    if (!steamgb::Cartridge::load(path, cartridge, error)) {
+        std::cerr << "Could not load test cartridge: " << error << '\n';
+        std::filesystem::remove(path);
+        return 1;
+    }
+    std::filesystem::remove(path);
+
+    steamgb::MemoryBus bus(cartridge);
+    test_address_mapping(bus);
+    test_echo_ram(bus);
+    test_interrupts(bus);
+    test_joypad(bus);
+    test_timer_and_divider(bus);
+    test_cartridge_passthrough(bus, cartridge);
+    return failures == 0 ? 0 : 1;
+}

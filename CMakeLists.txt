@@ -1,0 +1,114 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(steam_gb
+    VERSION 0.1.0
+    DESCRIPTION "Native Game Boy and Game Boy Color emulator runtime"
+    LANGUAGES CXX
+)
+
+include(CTest)
+
+option(STEAMGB_BUILD_APP "Build the SDL application shell" ON)
+option(STEAMGB_BUILD_TESTS "Build core tests" ${BUILD_TESTING})
+
+add_library(steamgb_core
+    src/core/apu.cpp
+    src/core/cartridge.cpp
+    src/core/cpu.cpp
+    src/core/memory_bus.cpp
+    src/core/ppu.cpp
+    src/services/achievement_profile.cpp
+)
+
+target_include_directories(steamgb_core
+    PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_features(steamgb_core PUBLIC cxx_std_20)
+
+if(MSVC)
+    target_compile_options(steamgb_core PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(steamgb_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
+if(STEAMGB_BUILD_APP)
+    find_package(SDL3 CONFIG REQUIRED)
+
+    add_executable(steam-gb src/main.cpp)
+    target_link_libraries(steam-gb PRIVATE steamgb_core SDL3::SDL3)
+    target_compile_features(steam-gb PRIVATE cxx_std_20)
+endif()
+
+if(STEAMGB_BUILD_TESTS)
+    add_executable(steamgb_core_tests
+        tests/core_tests.cpp
+    )
+    target_link_libraries(steamgb_core_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_core_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_core_tests COMMAND steamgb_core_tests)
+
+    add_executable(steamgb_memory_bus_tests
+        tests/memory_bus_tests.cpp
+    )
+    target_link_libraries(steamgb_memory_bus_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_memory_bus_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_memory_bus_tests COMMAND steamgb_memory_bus_tests)
+
+    add_executable(steamgb_achievement_profile_tests
+        tests/achievement_profile_tests.cpp
+    )
+    target_link_libraries(steamgb_achievement_profile_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_achievement_profile_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_achievement_profile_tests COMMAND steamgb_achievement_profile_tests)
+
+    add_executable(steamgb_cpu_regression_tests
+        tests/cpu_regression_tests.cpp
+    )
+    target_link_libraries(steamgb_cpu_regression_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_cpu_regression_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_cpu_regression_tests COMMAND steamgb_cpu_regression_tests)
+
+    add_executable(steamgb_cpu_conformance_tests
+        tests/cpu_conformance_tests.cpp
+    )
+    target_link_libraries(steamgb_cpu_conformance_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_cpu_conformance_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_cpu_conformance_tests COMMAND steamgb_cpu_conformance_tests)
+
+    add_executable(steamgb_mapper_regression_tests
+        tests/mapper_regression_tests.cpp
+    )
+    target_link_libraries(steamgb_mapper_regression_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_mapper_regression_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_mapper_regression_tests COMMAND steamgb_mapper_regression_tests)
+
+    add_executable(steamgb_mbc3_tests
+        tests/mbc3_tests.cpp
+    )
+    target_link_libraries(steamgb_mbc3_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_mbc3_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_mbc3_tests COMMAND steamgb_mbc3_tests)
+
+    add_executable(steamgb_rom_execution_smoke_tests
+        tests/rom_execution_smoke_tests.cpp
+    )
+    target_link_libraries(steamgb_rom_execution_smoke_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_rom_execution_smoke_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_rom_execution_smoke_tests COMMAND steamgb_rom_execution_smoke_tests)
+
+    add_executable(steamgb_apu_tests
+        tests/apu_tests.cpp
+    )
+    target_link_libraries(steamgb_apu_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_apu_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_apu_tests COMMAND steamgb_apu_tests)
+
+    add_executable(steamgb_ppu_tests
+        tests/ppu_tests.cpp
+    )
+    target_link_libraries(steamgb_ppu_tests PRIVATE steamgb_core)
+    target_compile_features(steamgb_ppu_tests PRIVATE cxx_std_20)
+    add_test(NAME steamgb_ppu_tests COMMAND steamgb_ppu_tests)
+endif()

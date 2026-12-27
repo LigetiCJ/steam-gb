@@ -1,0 +1,54 @@
+name: Native CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # GitHub-hosted standard runners are x64 for these labels.
+          - name: Linux (x64)
+            os: ubuntu-24.04
+            triplet: x64-linux
+          - name: Windows (x64)
+            os: windows-2025
+            triplet: x64-windows
+          - name: macOS (Intel x64)
+            os: macos-15-intel
+            triplet: x64-osx
+          # macos-15 is an Apple Silicon (arm64) standard runner.
+          - name: macOS (arm64)
+            os: macos-15
+            triplet: arm64-osx
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Configure with vcpkg
+        shell: pwsh
+        run: |
+          $toolchain = Join-Path $env:VCPKG_INSTALLATION_ROOT "scripts/buildsystems/vcpkg.cmake"
+          cmake -S . -B build `
+            "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
+            "-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}" `
+            -DCMAKE_BUILD_TYPE=Release `
+            -DBUILD_TESTING=ON `
+            -DSTEAMGB_BUILD_TESTS=ON `
+            -DSTEAMGB_BUILD_APP=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure -C Release
