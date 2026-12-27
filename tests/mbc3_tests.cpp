@@ -2,6 +2,7 @@
 #include "steamgb/memory_bus.hpp"
 
 #include <algorithm>
+#include <array>
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -171,10 +172,101 @@ void test_rtc_latch_and_rollovers() {
     cartridge.tick(kCyclesPerSecond);
     latch_rtc(cartridge);
     assert(rtc_read(cartridge, 0x0B) == 0);
-    assert((rtc_read(cartridge, 0x0C) & 0x81U) == 0x80U);
+    assert(rtc_read(cartridge, 0x0C) == 0x80U);
     cartridge.tick(kCyclesPerSecond);
     latch_rtc(cartridge);
-    assert((rtc_read(cartridge, 0x0C) & 0x80U) != 0); // Carry is sticky.
+    assert(rtc_read(cartridge, 0x0C) == 0x80U); // Carry is sticky.
+}
+
+void test_rtc_register_masks() {
+    auto cartridge = load_cartridge(0x0F, 0);
+    enable(cartridge);
+
+    constexpr std::array<std::uint8_t, 5> masks{0x3F, 0x3F, 0x1F, 0xFF, 0xC1};
+    for (std::uint8_t reg = 0x08; reg <= 0x0C; ++reg) {
+        rtc_write(cartridge, reg, 0xFF);
+    }
+    latch_rtc(cartridge);
+    for (std::uint8_t reg = 0x08; reg <= 0x0C; ++reg) {
+        assert(rtc_read(cartridge, reg) == masks[reg - 0x08]);
+        rtc_write(cartridge, reg, 0);
+        assert(rtc_read(cartridge, reg) == masks[reg - 0x08]);
+    }
+    latch_rtc(cartridge);
+    for (std::uint8_t reg = 0x08; reg <= 0x0C; ++reg) {
+        assert(rtc_read(cartridge, reg) == 0);
+    }
+}
+
+void test_rtc_out_of_range_counters() {
+    auto cartridge = load_cartridge(0x0F, 0);
+    enable(cartridge);
+    rtc_write(cartridge, 0x0B, 42);
+    rtc_write(cartridge, 0x0C, 1);
+
+    using Time = std::array<std::uint8_t, 3>; // Seconds, minutes, hours.
+    struct TickCase {
+        Time before;
+        Time after;
+    };
+    constexpr TickCase cases[] = {
+        {{60, 61, 30}, {61, 61, 30}},
+        {{59, 62, 30}, {0, 63, 30}},
+        {{59, 59, 30}, {0, 0, 31}},
+        {{63, 59, 23}, {0, 59, 23}},
+        {{59, 63, 23}, {0, 0, 23}},
+        {{59, 59, 31}, {0, 0, 0}},
+    };
+    for (const auto& test : cases) {
+        for (std::uint8_t reg = 0x08; reg <= 0x0A; ++reg) {
+            rtc_write(cartridge, reg, test.before[reg - 0x08]);
+        }
+        cartridge.tick(kCyclesPerSecond);
+        latch_rtc(cartridge);
+        for (std::uint8_t reg = 0x08; reg <= 0x0A; ++reg) {
+            assert(rtc_read(cartridge, reg) == test.after[reg - 0x08]);
+        }
+        assert(rtc_read(cartridge, 0x0B) == 42);
+        assert(rtc_read(cartridge, 0x0C) == 1);
+    }
+}
+
+void test_rtc_subsecond_writes() {
+    auto cartridge = load_cartridge(0x0F, 0);
+    enable(cartridge);
+    constexpr auto half_second = kCyclesPerSecond / 2;
+
+    cartridge.tick(half_second);
+    rtc_write(cartridge, 0x08, 0); // Even a write of the same value resets the phase.
+    cartridge.tick(kCyclesPerSecond - 1);
+    latch_rtc(cartridge);
+    assert(rtc_read(cartridge, 0x08) == 0);
+    cartridge.tick(1);
+    latch_rtc(cartridge);
+    assert(rtc_read(cartridge, 0x08) == 1);
+
+    for (std::uint8_t reg = 0x09; reg <= 0x0C; ++reg) {
+        cartridge.tick(half_second);
+        rtc_write(cartridge, reg, 0);
+        cartridge.tick(half_second - 1);
+        latch_rtc(cartridge);
+        const auto seconds = rtc_read(cartridge, 0x08);
+        assert(seconds == reg - 0x08);
+        cartridge.tick(1);
+        latch_rtc(cartridge);
+        assert(rtc_read(cartridge, 0x08) == seconds + 1);
+    }
+
+    cartridge.tick(half_second);
+    rtc_write(cartridge, 0x0C, 0x40);
+    cartridge.tick(2U * kCyclesPerSecond);
+    rtc_write(cartridge, 0x0C, 0);
+    cartridge.tick(half_second - 1);
+    latch_rtc(cartridge);
+    assert(rtc_read(cartridge, 0x08) == 5);
+    cartridge.tick(1);
+    latch_rtc(cartridge);
+    assert(rtc_read(cartridge, 0x08) == 6);
 }
 
 void test_halt_resume_timerless_and_bus_tick() {
@@ -213,6 +305,9 @@ int main() {
     test_header_capabilities_and_rom_bank();
     test_ram_banks_and_gate();
     test_rtc_latch_and_rollovers();
+    test_rtc_register_masks();
+    test_rtc_out_of_range_counters();
+    test_rtc_subsecond_writes();
     test_halt_resume_timerless_and_bus_tick();
     std::cout << "MBC3 tests passed\n";
 }

@@ -11,6 +11,9 @@ constexpr std::size_t kRamBankSize = 0x2000;
 constexpr std::size_t kHeaderMinimumSize = 0x150;
 constexpr std::size_t kMaximumSupportedRomSize = 8U * 1024U * 1024U;
 constexpr std::uint32_t kRtcCyclesPerSecond = 4'194'304;
+constexpr std::array<std::uint8_t, 5> kRtcRegisterMasks{
+    0x3F, 0x3F, 0x1F, 0xFF, 0xC1,
+};
 constexpr std::array<std::uint8_t, 48> kNintendoLogo{
     0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B,
     0x03, 0x73, 0x00, 0x83, 0x00, 0x0C, 0x00, 0x0D,
@@ -20,6 +23,19 @@ constexpr std::array<std::uint8_t, 48> kNintendoLogo{
     0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
 };
 constexpr std::size_t kMbc1MulticartHeaderBank = 0x10;
+
+bool increment_rtc_counter(
+    std::uint8_t& counter, std::uint8_t rollover, std::uint8_t mask
+) noexcept {
+    // Only the normal rollover carries. Out-of-range values count up to
+    // the register's bit-width wrap without incrementing the next counter.
+    if (++counter == rollover) {
+        counter = 0;
+        return true;
+    }
+    counter &= mask;
+    return false;
+}
 
 std::size_t declared_rom_size(std::uint8_t code) {
     if (code <= 0x08) {
@@ -342,11 +358,7 @@ std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
                 const auto& registers = mbc3_rtc_latch_valid_
                     ? mbc3_rtc_latched_
                     : mbc3_rtc_;
-                const auto value =
-                    registers[mbc3_ram_rtc_select_ - 0x08U];
-                return mbc3_ram_rtc_select_ == 0x0CU
-                    ? static_cast<std::uint8_t>(0x3EU | (value & 0xC1U))
-                    : value;
+                return registers[mbc3_ram_rtc_select_ - 0x08U];
             }
             if (mbc3_ram_rtc_select_ > 0x03U || ram_.empty()) {
                 return 0xFF;
@@ -450,26 +462,10 @@ void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
                 if (!header_.rtc_backed) {
                     return;
                 }
-                auto& reg = mbc3_rtc_[mbc3_ram_rtc_select_ - 0x08U];
-                switch (mbc3_ram_rtc_select_) {
-                case 0x08:
-                    reg = value % 60U;
-                    break;
-                case 0x09:
-                    reg = value % 60U;
-                    break;
-                case 0x0A:
-                    reg = value % 24U;
-                    break;
-                case 0x0B:
-                    reg = value;
-                    break;
-                case 0x0C:
-                    // Only day bit 8, halt, and sticky carry are writable.
-                    reg = static_cast<std::uint8_t>(value & 0xC1U);
-                    break;
-                default:
-                    break;
+                const auto index = mbc3_ram_rtc_select_ - 0x08U;
+                mbc3_rtc_[index] = value & kRtcRegisterMasks[index];
+                if (index == 0) {
+                    mbc3_rtc_cycle_remainder_ = 0;
                 }
                 return;
             }
@@ -500,32 +496,19 @@ void Cartridge::tick(std::uint32_t t_cycles) noexcept {
     if (!header_.rtc_backed || (mbc3_rtc_[4] & 0x40U) != 0) {
         return;
     }
-    // RTC advancement is deterministic normal-speed emulated time. CGB
-    // double-speed scaling, wall-clock catch-up, and a persistent RTC save
-    // format are not implemented. MBC30's expanded register/banking behavior
-    // is also intentionally not supported.
+    // The bus supplies base-clock cycles at either CPU speed.
     const auto accumulated =
         static_cast<std::uint64_t>(mbc3_rtc_cycle_remainder_) + t_cycles;
-    auto elapsed_seconds = accumulated / kRtcCyclesPerSecond;
+    const auto elapsed_seconds = accumulated / kRtcCyclesPerSecond;
     mbc3_rtc_cycle_remainder_ = static_cast<std::uint32_t>(
         accumulated % kRtcCyclesPerSecond
     );
-    while (elapsed_seconds != 0) {
-        if (++mbc3_rtc_[0] < 60U) {
-            --elapsed_seconds;
+    for (std::uint64_t seconds = 0; seconds < elapsed_seconds; ++seconds) {
+        if (!increment_rtc_counter(mbc3_rtc_[0], 60, kRtcRegisterMasks[0]) ||
+            !increment_rtc_counter(mbc3_rtc_[1], 60, kRtcRegisterMasks[1]) ||
+            !increment_rtc_counter(mbc3_rtc_[2], 24, kRtcRegisterMasks[2])) {
             continue;
         }
-        mbc3_rtc_[0] = 0;
-        if (++mbc3_rtc_[1] < 60U) {
-            --elapsed_seconds;
-            continue;
-        }
-        mbc3_rtc_[1] = 0;
-        if (++mbc3_rtc_[2] < 24U) {
-            --elapsed_seconds;
-            continue;
-        }
-        mbc3_rtc_[2] = 0;
         auto day = static_cast<std::uint16_t>(
             mbc3_rtc_[3] | ((mbc3_rtc_[4] & 0x01U) << 8U)
         );
@@ -539,7 +522,6 @@ void Cartridge::tick(std::uint32_t t_cycles) noexcept {
         mbc3_rtc_[4] = static_cast<std::uint8_t>(
             (mbc3_rtc_[4] & 0xC0U) | ((day >> 8U) & 0x01U)
         );
-        --elapsed_seconds;
     }
 }
 
