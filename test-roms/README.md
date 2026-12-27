@@ -55,26 +55,31 @@ permission from the rights holder.
 - Build the optional Mooneye result-marker runner with
   `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`, then run
   `build/steamgb-mooneye-runner path/to/test.gb`. It watches the documented
-  `LD B,B` breakpoint and Fibonacci pass/fail register signatures. The runner
-  does not yet select hardware-model variants.
+  `LD B,B` breakpoint and Fibonacci pass/fail register signatures. Pass
+  `--model cgb` when the ROM expects the native CGB model.
 - `build/steamgb-serial-rom-runner path/to/test.gb [cycle-limit]` captures SB/SC
   text and Blargg's optional `$A000` status/signature. The serial device currently
   models a disconnected peer (incoming bits are high) or explicitly supplied
   external clock edges, not online/local link partners.
-- The current build does not automatically run these ROMs. The optional
-  Mooneye and serial runners recognize their respective result protocols. Tests
-  requiring a serial link, a hardware model other than DMG, or model-specific
-  boot behavior should not be counted as DMG failures without adapting their
-  documented expectations.
-- The Mooneye, serial, and frame-render runners reject header-marked CGB-only
-  ROMs as `UNSUPPORTED`; they do not silently treat a DMG run as a CGB result.
+- The current build does not automatically run these ROMs. Development runners
+  accept `--model dmg|cgb`; the default remains `dmg`. For example,
+  `build/steamgb-render-rom-frame assets/cgb-acid2/cgb-acid2.gbc 3 frame.ppm --model cgb`
+  renders a CGB frame. Render at least three frames for Acid2 and
+  MagenTests so the ROM's setup/initial handoff frames are not mistaken for
+  the finished diagnostic image.
+- Header-marked CGB-only ROMs are rejected when the selected model is DMG;
+  they are never silently counted as CGB results.
 - Mealybug tests specifically exercise mid-mode-3 effects. This PPU's initial
   scanline renderer models SCX and OBJ timing penalties but not the pixel FIFO,
   mid-line register effects, or window fetch penalty, so many Mealybug tests
   are expected to fail until dot/FIFO timing is implemented.
 - `dmg-acid2` is a useful visual test, but no screenshot comparison is wired
   into CTest yet.
-- CGB tests are for future CGB support; the current emulator is DMG-first.
+- The first native CGB PPU milestone supports VBK-banked VRAM/map attributes,
+  BG/OBJ palette RAM and RGB555 output, CGB BG/OBJ priority, and OAM-index
+  priority (plus the writable OPRI selector). It does not yet implement the
+  CGB boot ROM/post-boot sequence, KEY0 locking, HDMA, CGB WRAM banking,
+  double-speed CPU/timer/serial operation, or CGB-specific APU behavior.
 - Preserve applicable upstream notices if test material is ever redistributed.
   The no-license Blargg/MBC3 tester assets must not be redistributed without
   permission. All test assets must remain separate from product ROMs and
@@ -87,7 +92,8 @@ Mooneye build `mts-20260714-0944-31510e1`. They are a targeted sample, not a
 claim of full compatibility.
 
 - **DMG Acid2 v1.0:** rendered frame compared against `reference-dmg.png`;
-  0 of 23,040 pixels differed.
+  0 of 23,040 pixels differed (render the third frame to skip the initial
+  setup frame).
 - **Mooneye pass:** `daa`, `ei_sequence`, `halt_ime0_ei`, `if_ie_registers`,
   interrupt `ie_push`, DMG ABC boot `boot_regs-dmgABC`,
   `boot_hwio-dmgABCmgb`, `boot_div-dmgABCmgb`,
@@ -115,20 +121,37 @@ claim of full compatibility.
   out-of-bounds SRAM ROMs rendered the documented all-white DMG pass screen.
 - **Blargg APU pass:** DMG sound singles `01`–`08` and `11` pass. The aggregate
   reports failures in tests `09`, `10`, and `12`.
-- **Known failures / incomplete fidelity:** Mooneye's
+- **Known failures / incomplete fidelity:** rerunning all 75 Mooneye acceptance
+  ROMs gives the same 62 passes and 13 failures shown above: nine tests target
+  other boot-model variants, and four exercise the known LCD-on/HBlank/sprite
+  interrupt timing gaps. Mooneye's
   `lcdon_timing-GS`, `lcdon_write_timing-GS`, `hblank_ly_scx_timing-GS`, and
   `intr_2_mode0_timing_sprites` fail. LCD-on and HBlank edges need tighter
   CPU/PPU access-phase scheduling; sprite mode-3 fetch penalties are modeled
   but the interrupt-timing ROM still fails. Blargg `oam_bug.gb` fails because
-  DMG OAM corruption is not implemented. Blargg DMG-sound `08-len ctr during
-  active-wave-RAM cases `09`, `10`, and `12` still fail because bus samples
+  DMG OAM corruption is not implemented. Blargg DMG-sound cases `09`, `10`,
+  and `12` still fail because bus samples
   cannot yet align to channel-3's exact fetch T-cycle. Both Mooneye TIMA/TMA
   reload-write tests and Blargg `instr_timing.gb` now pass.
 - **Unverified / unsupported:** `interrupt_time.gb` requires CGB speed
   switching and is not a DMG test.
-  Mealybug image comparisons, Blargg CGB sound, MagenTests' CGB
-  PPU/HDMA/KEY0 cases, and CGB Acid2 have not been validly run; they require
-  native CGB emulation and a model-aware runner.
+  Mealybug image comparisons, Blargg CGB sound, MagenTests' HDMA/KEY0 cases,
+  and CGB boot-dependent tests remain unsupported.
+
+## Native CGB PPU milestone (2026-12-27)
+
+- **CGB-acid2 v1.1:** rendered with `--model cgb`; the third-frame image shows
+  the expected colored face and title. This is a visual check, not an automated
+  reference-image pixel comparison.
+- **MagenTests `bg_oam_priority.gbc`:** the third-frame output shows the
+  expected five solid-green and three green/blue split objects, with no red
+  priority errors.
+- **MagenTests `oam_internal_priority.gbc`:** the third-frame output shows the
+  two expected OAM-priority pairs. Both are visual checks against the test's
+  included expected descriptions/images, not pass-marker protocols.
+- CGB core unit tests cover VBK separation, BG palette index/data behavior,
+  map-attribute tile-bank/palette selection, RGB555 conversion, and isolation
+  of CGB registers from the DMG model.
 
 The optional runner is built with `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`.
 `steamgb-mooneye-runner <test.gb>` recognizes the Mooneye breakpoint/register

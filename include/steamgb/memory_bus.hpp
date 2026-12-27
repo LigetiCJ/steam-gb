@@ -13,11 +13,13 @@
 
 namespace steamgb {
 
-/// A DMG memory map implementing the CPU's CpuBus interface.
+/// A model-selectable memory map implementing the CPU's CpuBus interface.
 ///
 /// The bus does not own its cartridge; it must outlive this object. It
-/// integrates the first-pass DMG PPU/APU/serial port and basic OAM DMA.
-/// CGB fast serial and network link behavior are not modeled.
+/// integrates the first-pass PPU/APU/serial port and basic OAM DMA. CGB model
+/// selection currently enables CGB rendering registers only; HDMA, WRAM
+/// banking, double speed, boot ROM behavior, and native CGB APU differences
+/// are not modeled.
 class MemoryBus final : public CpuBus {
 public:
     enum class Interrupt : std::uint8_t {
@@ -39,7 +41,7 @@ public:
         start,
     };
 
-    explicit MemoryBus(Cartridge& cartridge) noexcept;
+    explicit MemoryBus(Cartridge& cartridge, Model model = Model::dmg) noexcept;
 
     [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
     void write8(std::uint16_t address, std::uint8_t value) override;
@@ -61,7 +63,8 @@ public:
 
 private:
     Cartridge& cartridge_;
-    Ppu ppu_{};
+    Model model_{Model::dmg};
+    Ppu ppu_;
     Apu apu_{};
     SerialPort serial_{};
     std::array<std::uint8_t, 0x2000> wram_{};

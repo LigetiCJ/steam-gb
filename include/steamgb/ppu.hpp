@@ -7,13 +7,19 @@
 
 namespace steamgb {
 
-/// First-pass DMG PPU. Models the LCD-enable startup phase, fine-SCX scrolling,
+enum class Model : std::uint8_t {
+    dmg,
+    cgb,
+};
+
+/// First-pass PPU. Models the LCD-enable startup phase, fine-SCX scrolling,
 /// and OBJ fetch penalties, but uses scanline rendering rather than a pixel
-/// FIFO; mid-line register effects and window timing penalties are not modeled. Also
-/// omits STAT-write/OAM-corruption quirks and line-153's LY reset. Starts at
-/// the documented DMG post-boot handoff state. The CPU bus advances this unit
-/// in four-T-cycle chunks, so CPU accesses on a PPU transition cannot be
-/// resolved at their exact sub-cycle sampling point.
+/// FIFO; mid-line register effects and window timing penalties are not modeled.
+/// CGB mode adds banked VRAM, map attributes, color palettes, and layer/object
+/// priority. Both modes omit STAT-write/OAM-corruption quirks and line-153's
+/// LY reset. Starts at a deterministic post-boot handoff state. The CPU bus
+/// advances this unit in four-T-cycle chunks, so CPU accesses on a PPU
+/// transition cannot be resolved at their exact sub-cycle sampling point.
 class Ppu final {
 public:
     static constexpr std::size_t kWidth = 160;
@@ -21,7 +27,7 @@ public:
     static constexpr std::size_t kFrameBytes = kWidth * kHeight * 4;
     using Frame = std::array<std::uint8_t, kFrameBytes>;
 
-    Ppu() noexcept;
+    explicit Ppu(Model model = Model::dmg) noexcept;
 
     [[nodiscard]] std::uint8_t read_register(std::uint16_t address) const noexcept;
     /// Returns IF bits requested by a STAT edge, if any.
@@ -29,6 +35,8 @@ public:
         std::uint16_t address,
         std::uint8_t value
     ) noexcept;
+    [[nodiscard]] std::uint8_t read_cgb_register(std::uint16_t address) const noexcept;
+    void write_cgb_register(std::uint16_t address, std::uint8_t value) noexcept;
     /// Advance one normal-speed DMG T-cycle (one PPU dot).
     [[nodiscard]] std::uint8_t tick(std::uint32_t t_cycles) noexcept;
 
@@ -47,6 +55,7 @@ public:
     [[nodiscard]] std::uint8_t ly() const noexcept;
 
 private:
+    Model model_{Model::dmg};
     static constexpr std::uint8_t kStatMode0 = 0;
     static constexpr std::uint8_t kStatMode1 = 1;
     static constexpr std::uint8_t kStatMode2 = 2;
@@ -55,7 +64,13 @@ private:
     static constexpr std::uint8_t kMode2Dots = 80;
     static constexpr std::uint16_t kMode3End = 252;
 
-    std::array<std::uint8_t, 0x2000> vram_{};
+    std::array<std::array<std::uint8_t, 0x2000>, 2> vram_{};
+    std::array<std::uint8_t, 0x40> bg_palette_data_{};
+    std::array<std::uint8_t, 0x40> obj_palette_data_{};
+    std::uint8_t vram_bank_{};
+    std::uint8_t bg_palette_index_{};
+    std::uint8_t obj_palette_index_{};
+    std::uint8_t obj_priority_mode_{};
     std::array<std::uint8_t, 0xA0> oam_{};
     std::array<std::uint8_t, 5> registers_{
         0x91, 0x00, 0x00, 0x00, 0x00
@@ -86,9 +101,17 @@ private:
     void write_pixel(Frame& frame, std::size_t x, std::size_t y,
                      std::uint8_t shade) const noexcept;
     [[nodiscard]] std::uint8_t tile_pixel(std::uint8_t tile, bool unsigned_tiles,
-                                          std::uint8_t x, std::uint8_t y) const noexcept;
+                                          std::uint8_t x, std::uint8_t y,
+                                          std::uint8_t bank = 0) const noexcept;
     [[nodiscard]] static std::uint8_t palette_shade(
         std::uint8_t palette, std::uint8_t color) noexcept;
+    [[nodiscard]] std::uint32_t cgb_color(
+        const std::array<std::uint8_t, 0x40>& palette,
+        std::uint8_t palette_number,
+        std::uint8_t color
+    ) const noexcept;
+    void write_color_pixel(Frame& frame, std::size_t x, std::size_t y,
+                           std::uint32_t color) const noexcept;
 };
 
 } // namespace steamgb

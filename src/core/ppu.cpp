@@ -22,7 +22,7 @@ struct Sprite {
 
 } // namespace
 
-Ppu::Ppu() noexcept {
+Ppu::Ppu(Model model) noexcept : model_(model) {
     // Pan Docs docs/reference/pandocs/Power_Up_Sequence.md, lines 302-313:
     // LCDC=91, STAT=85, LY/LYC/SCY/SCX/WY/WX=00, BGP=FC. OBP0/OBP1
     // are not initialized by the DMG boot ROM; use FF deterministically.
@@ -30,6 +30,8 @@ Ppu::Ppu() noexcept {
     // LY's early reset. The exact boot-ROM hand-off dot varies; four remaining
     // dots is a deterministic approximation before ordinary line-0 mode 2.
     dot_ = 452;
+    bg_palette_data_.fill(0xFF);
+    obj_palette_data_.fill(0xFF);
     clear_frame(frame_);
     clear_frame(working_frame_);
 }
@@ -113,6 +115,67 @@ std::uint8_t Ppu::write_register(
     return requests;
 }
 
+std::uint8_t Ppu::read_cgb_register(std::uint16_t address) const noexcept {
+    if (model_ != Model::cgb) {
+        return 0xFF;
+    }
+    switch (address) {
+    case 0xFF4F: return static_cast<std::uint8_t>(0xFEU | vram_bank_);
+    case 0xFF68: return static_cast<std::uint8_t>(0x40U | bg_palette_index_);
+    case 0xFF69:
+        if (lcd_enabled() && mode_ == kStatMode3) return 0xFF;
+        return bg_palette_data_[bg_palette_index_ & 0x3FU];
+    case 0xFF6A: return static_cast<std::uint8_t>(0x40U | obj_palette_index_);
+    case 0xFF6B:
+        if (lcd_enabled() && mode_ == kStatMode3) return 0xFF;
+        return obj_palette_data_[obj_palette_index_ & 0x3FU];
+    case 0xFF6C: return static_cast<std::uint8_t>(0xFEU | obj_priority_mode_);
+    default: return 0xFF;
+    }
+}
+
+void Ppu::write_cgb_register(std::uint16_t address, std::uint8_t value) noexcept {
+    if (model_ != Model::cgb) {
+        return;
+    }
+    switch (address) {
+    case 0xFF4F:
+        vram_bank_ = value & 1U;
+        break;
+    case 0xFF68:
+        bg_palette_index_ = value & 0xBFU;
+        break;
+    case 0xFF69:
+        if (!lcd_enabled() || mode_ != kStatMode3) {
+            bg_palette_data_[bg_palette_index_ & 0x3FU] = value;
+            if ((bg_palette_index_ & 0x80U) != 0) {
+                bg_palette_index_ = static_cast<std::uint8_t>(
+                    0x80U | ((bg_palette_index_ + 1U) & 0x3FU)
+                );
+            }
+        }
+        break;
+    case 0xFF6A:
+        obj_palette_index_ = value & 0xBFU;
+        break;
+    case 0xFF6B:
+        if (!lcd_enabled() || mode_ != kStatMode3) {
+            obj_palette_data_[obj_palette_index_ & 0x3FU] = value;
+            if ((obj_palette_index_ & 0x80U) != 0) {
+                obj_palette_index_ = static_cast<std::uint8_t>(
+                    0x80U | ((obj_palette_index_ + 1U) & 0x3FU)
+                );
+            }
+        }
+        break;
+    case 0xFF6C:
+        obj_priority_mode_ = value & 1U;
+        break;
+    default:
+        break;
+    }
+}
+
 std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
     std::uint8_t requests = 0;
     for (std::uint32_t cycle = 0; cycle < t_cycles; ++cycle) {
@@ -182,13 +245,13 @@ std::uint8_t Ppu::cpu_read_vram(std::uint16_t address) const noexcept {
         (lcd_enabled() && mode_ == kStatMode3)) {
         return 0xFF;
     }
-    return vram_[address - 0x8000U];
+    return vram_[vram_bank_][address - 0x8000U];
 }
 
 void Ppu::cpu_write_vram(std::uint16_t address, std::uint8_t value) noexcept {
     if (address >= 0x8000U && address <= 0x9FFFU &&
         (!lcd_enabled() || mode_ != kStatMode3)) {
-        vram_[address - 0x8000U] = value;
+        vram_[vram_bank_][address - 0x8000U] = value;
     }
 }
 
@@ -211,7 +274,7 @@ std::uint8_t Ppu::dma_read_vram(std::uint16_t address) const noexcept {
     if (address < 0x8000U || address > 0x9FFFU) {
         return 0xFF;
     }
-    return vram_[address - 0x8000U];
+    return vram_[vram_bank_][address - 0x8000U];
 }
 
 void Ppu::dma_write_oam(std::uint8_t offset, std::uint8_t value) noexcept {
@@ -338,7 +401,8 @@ void Ppu::render_scanline() noexcept {
         return;
     }
 
-    const bool bg_enabled = (registers_[0] & 0x01U) != 0;
+    const bool bg_enabled = model_ == Model::cgb ||
+                            (registers_[0] & 0x01U) != 0;
     const bool window_enabled = bg_enabled && (registers_[0] & 0x20U) != 0 &&
                                 ly_ >= wy_ && wx_ <= 166;
     const bool unsigned_tiles = (registers_[0] & 0x10U) != 0;
@@ -346,9 +410,11 @@ void Ppu::render_scanline() noexcept {
     const bool bg_map_high = (registers_[0] & 0x08U) != 0;
     bool window_used = false;
     std::array<std::uint8_t, kWidth> bg_colors{};
+    std::array<std::uint8_t, kWidth> bg_attributes{};
 
     for (std::size_t x = 0; x < kWidth; ++x) {
         std::uint8_t color = 0;
+        std::uint8_t attributes = 0;
         bool use_window = false;
         const int window_left = static_cast<int>(wx_) - 7;
         if (window_enabled && static_cast<int>(x) >= window_left) {
@@ -373,11 +439,31 @@ void Ppu::render_scanline() noexcept {
             const auto map_offset = static_cast<std::uint16_t>(
                 map_base + (pixel_y / 8U) * 32U + pixel_x / 8U
             );
-            const auto tile = vram_[map_offset];
-            color = tile_pixel(tile, unsigned_tiles, pixel_x & 7U, pixel_y & 7U);
+            const auto tile = vram_[0][map_offset];
+            if (model_ == Model::cgb) {
+                attributes = vram_[1][map_offset];
+                auto tile_x = static_cast<std::uint8_t>(pixel_x & 7U);
+                auto tile_y = static_cast<std::uint8_t>(pixel_y & 7U);
+                if ((attributes & 0x20U) != 0) tile_x = 7U - tile_x;
+                if ((attributes & 0x40U) != 0) tile_y = 7U - tile_y;
+                color = tile_pixel(
+                    tile, unsigned_tiles, tile_x, tile_y,
+                    static_cast<std::uint8_t>((attributes >> 3U) & 1U)
+                );
+            } else {
+                color = tile_pixel(tile, unsigned_tiles, pixel_x & 7U, pixel_y & 7U);
+            }
         }
         bg_colors[x] = color;
-        write_pixel(working_frame_, x, ly_, palette_shade(bgp_, color));
+        bg_attributes[x] = attributes;
+        if (model_ == Model::cgb) {
+            write_color_pixel(
+                working_frame_, x, ly_,
+                cgb_color(bg_palette_data_, attributes & 0x07U, color)
+            );
+        } else {
+            write_pixel(working_frame_, x, ly_, palette_shade(bgp_, color));
+        }
     }
     if (window_used) {
         ++window_line_;
@@ -423,12 +509,22 @@ void Ppu::render_scanline() noexcept {
                 row %= 8;
             }
             const auto color = tile_pixel(tile, true, static_cast<std::uint8_t>(column),
-                                          static_cast<std::uint8_t>(row));
+                                          static_cast<std::uint8_t>(row),
+                                          model_ == Model::cgb
+                                              ? static_cast<std::uint8_t>(
+                                                    (sprite.attributes >> 3U) & 1U
+                                                )
+                                              : 0);
             if (color == 0) {
                 continue;
             }
-            if (winner == nullptr || sprite.x < winner->x ||
-                (sprite.x == winner->x && sprite.index < winner->index)) {
+            const bool cgb_oam_order = model_ == Model::cgb &&
+                                       obj_priority_mode_ == 0;
+            if (winner == nullptr ||
+                (cgb_oam_order && sprite.index < winner->index) ||
+                (!cgb_oam_order &&
+                 (sprite.x < winner->x ||
+                  (sprite.x == winner->x && sprite.index < winner->index)))) {
                 winner = &sprite;
                 winner_color = color;
             }
@@ -436,11 +532,30 @@ void Ppu::render_scanline() noexcept {
         if (winner == nullptr) {
             continue;
         }
-        if ((winner->attributes & 0x80U) != 0 && bg_colors[x] != 0) {
-            continue;
+        if (model_ == Model::cgb) {
+            if ((registers_[0] & 0x01U) != 0 && bg_colors[x] != 0 &&
+                ((bg_attributes[x] & 0x80U) != 0 ||
+                 (winner->attributes & 0x80U) != 0)) {
+                continue;
+            }
+            write_color_pixel(
+                working_frame_, x, ly_,
+                cgb_color(
+                    obj_palette_data_,
+                    winner->attributes & 0x07U,
+                    winner_color
+                )
+            );
+        } else {
+            if ((winner->attributes & 0x80U) != 0 && bg_colors[x] != 0) {
+                continue;
+            }
+            const auto palette = (winner->attributes & 0x10U) != 0 ? obp1_ : obp0_;
+            write_pixel(
+                working_frame_, x, ly_,
+                palette_shade(palette, winner_color)
+            );
         }
-        const auto palette = (winner->attributes & 0x10U) != 0 ? obp1_ : obp0_;
-        write_pixel(working_frame_, x, ly_, palette_shade(palette, winner_color));
     }
 }
 
@@ -471,7 +586,8 @@ std::uint8_t Ppu::tile_pixel(
     std::uint8_t tile,
     bool unsigned_tiles,
     std::uint8_t x,
-    std::uint8_t y
+    std::uint8_t y,
+    std::uint8_t bank
 ) const noexcept {
     std::size_t tile_offset;
     if (unsigned_tiles) {
@@ -483,12 +599,47 @@ std::uint8_t Ppu::tile_pixel(
     const auto row = tile_offset + static_cast<std::size_t>(y) * 2U;
     const auto bit = static_cast<std::uint8_t>(7U - x);
     return static_cast<std::uint8_t>(
-        ((vram_[row] >> bit) & 1U) | (((vram_[row + 1U] >> bit) & 1U) << 1U)
+        ((vram_[bank & 1U][row] >> bit) & 1U) |
+        (((vram_[bank & 1U][row + 1U] >> bit) & 1U) << 1U)
     );
 }
 
 std::uint8_t Ppu::palette_shade(std::uint8_t palette, std::uint8_t color) noexcept {
     return static_cast<std::uint8_t>((palette >> (color * 2U)) & 0x03U);
+}
+
+std::uint32_t Ppu::cgb_color(
+    const std::array<std::uint8_t, 0x40>& palette,
+    std::uint8_t palette_number,
+    std::uint8_t color
+) const noexcept {
+    const auto offset = static_cast<std::size_t>(palette_number & 7U) * 8U +
+                       static_cast<std::size_t>(color & 3U) * 2U;
+    const auto packed = static_cast<std::uint16_t>(
+        palette[offset] | (static_cast<std::uint16_t>(palette[offset + 1U]) << 8U)
+    );
+    const auto expand = [](std::uint16_t component) {
+        const auto value = static_cast<std::uint8_t>(component & 0x1FU);
+        return static_cast<std::uint8_t>((value << 3U) | (value >> 2U));
+    };
+    const auto red = expand(packed);
+    const auto green = expand(packed >> 5U);
+    const auto blue = expand(packed >> 10U);
+    return (static_cast<std::uint32_t>(red) << 16U) |
+           (static_cast<std::uint32_t>(green) << 8U) | blue;
+}
+
+void Ppu::write_color_pixel(
+    Frame& frame,
+    std::size_t x,
+    std::size_t y,
+    std::uint32_t color
+) const noexcept {
+    const auto offset = (y * kWidth + x) * 4U;
+    frame[offset] = static_cast<std::uint8_t>(color >> 16U);
+    frame[offset + 1U] = static_cast<std::uint8_t>(color >> 8U);
+    frame[offset + 2U] = static_cast<std::uint8_t>(color);
+    frame[offset + 3U] = 255;
 }
 
 } // namespace steamgb

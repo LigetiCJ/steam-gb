@@ -32,7 +32,8 @@ constexpr DmaBus dma_bus_for_address(std::uint16_t address) noexcept {
 
 } // namespace
 
-MemoryBus::MemoryBus(Cartridge& cartridge) noexcept : cartridge_(cartridge) {
+MemoryBus::MemoryBus(Cartridge& cartridge, Model model) noexcept
+    : cartridge_(cartridge), model_(model), ppu_(model) {
     io_.fill(0xFF);
     // The CPU starts at $0100 with the boot ROM skipped, so initialize the
     // DMG-visible bus registers to the boot-ROM handoff state as well.
@@ -105,6 +106,9 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
     if ((address >= 0xFF40U && address <= 0xFF45U) ||
         (address >= 0xFF47U && address <= 0xFF4BU)) {
         return ppu_.read_register(address);
+    }
+    if (address == 0xFF4FU || (address >= 0xFF68U && address <= 0xFF6CU)) {
+        return model_ == Model::cgb ? ppu_.read_cgb_register(address) : 0xFFU;
     }
     if (address >= 0xFF4CU && address <= 0xFF7FU) {
         return 0xFF;
@@ -224,6 +228,12 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         }
         if ((requests & kStatInterruptMask) != 0) {
             request_interrupt(Interrupt::lcd_stat);
+        }
+        return;
+    }
+    if (address == 0xFF4FU || (address >= 0xFF68U && address <= 0xFF6CU)) {
+        if (model_ == Model::cgb) {
+            ppu_.write_cgb_register(address, value);
         }
         return;
     }

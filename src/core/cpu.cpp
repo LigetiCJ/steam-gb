@@ -61,6 +61,24 @@ void Cpu::reset_dmg() noexcept {
     step_cycles_ = 0;
 }
 
+void Cpu::reset_cgb() noexcept {
+    registers_ = {};
+    registers_.a = 0x11;
+    registers_.f = 0x80;
+    registers_.d = 0xFF;
+    registers_.e = 0x56;
+    registers_.l = 0x0D;
+    registers_.sp = 0xFFFE;
+    registers_.pc = 0x0100;
+    ime_ = false;
+    halted_ = false;
+    stopped_ = false;
+    locked_ = false;
+    halt_bug_ = false;
+    ime_enable_delay_ = 0;
+    step_cycles_ = 0;
+}
+
 std::uint32_t Cpu::step(CpuBus& bus) {
     step_cycles_ = 0;
     if (locked_ || stopped_) {

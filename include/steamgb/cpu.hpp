@@ -43,6 +43,7 @@ public:
     static constexpr std::uint8_t kFlagCarry = 0x10;
 
     void reset_dmg() noexcept;
+    void reset_cgb() noexcept;
     [[nodiscard]] std::uint32_t step(CpuBus& bus);
 
     [[nodiscard]] const CpuRegisters& registers() const noexcept;
