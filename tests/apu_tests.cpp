@@ -310,14 +310,19 @@ void test_active_wave_ram_access_and_corruption() {
     apu.write(0xFF1A, 0x80);
     apu.write(0xFF1D, 0xFE); // wave timer period = 4 T-cycles
     apu.write(0xFF1E, 0x87);
-    apu.tick(2);
+    apu.tick(9);
+    check(apu.read(0xFF3F) == 0xFF, "DMG wave RAM is closed before the first fetch");
+    apu.write(0xFF3F, 0x55);
+    apu.tick(1);
     check(apu.read(0xFF3F) == 0x80,
           "active wave RAM read uses the fetched byte during its access window");
+    apu.tick(1);
+    check(apu.read(0xFF3F) == 0x80, "DMG fetch window lasts two T-cycles");
     apu.tick(1);
     check(apu.read(0xFF3F) == 0xFF,
           "active wave RAM is inaccessible outside the sample-fetch window");
 
-    apu.tick(3);
+    apu.tick(2);
     apu.write(0xFF3F, 0xA5); // aliases the byte being fetched, not FF3F
     apu.write(0xFF1A, 0x00);
     check(apu.read(0xFF31) == 0xA5,
@@ -327,7 +332,18 @@ void test_active_wave_ram_access_and_corruption() {
 
     apu.write(0xFF1A, 0x80);
     apu.write(0xFF1E, 0x87);
-    apu.tick(64 + 2); // next fetch is byte 8
+    apu.tick(6 + 32 * 4);
+    check(apu.read(0xFF3F) == 0x80, "wave wraps to byte zero without a startup delay");
+    apu.tick(16 * 4);
+    apu.write(0xFF1E, 0x87);
+    check(apu.read(0xFF3F) == 0xFF, "retrigger closes the previous fetch window");
+    apu.tick(10);
+    check(apu.read(0xFF3F) == 0x80, "retrigger on a fetch does not corrupt wave RAM");
+    apu.tick(4 - 2); // two ticks before the fetch of byte 1
+    apu.write(0xFF1E, 0x87);
+    apu.tick(10);
+    check(apu.read(0xFF3F) == 0xA5, "early retrigger copies only the upcoming byte");
+    apu.tick(15 * 4 - 2); // two ticks before the first fetch of byte 8
     apu.write(0xFF1E, 0x87); // DMG retrigger corruption copies bytes 8-11
     apu.write(0xFF1A, 0x00);
     check(apu.read(0xFF30) == 0x88 && apu.read(0xFF31) == 0x89 &&
