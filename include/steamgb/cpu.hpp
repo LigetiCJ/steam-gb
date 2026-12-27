@@ -50,6 +50,8 @@ public:
 
     void reset_dmg() noexcept;
     void reset_cgb() noexcept;
+    /// CGB hardware after the boot ROM selected DMG compatibility mode.
+    void reset_cgb_compatibility(std::uint8_t initial_b = 0) noexcept;
     [[nodiscard]] std::uint32_t step(CpuBus& bus);
 
     [[nodiscard]] const CpuRegisters& registers() const noexcept;

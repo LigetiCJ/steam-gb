@@ -17,8 +17,9 @@ namespace steamgb {
 ///
 /// The bus does not own its cartridge; it must outlive this object. It
 /// integrates the PPU/APU/serial port, OAM DMA, and the implemented CGB
-/// memory/timing features. Boot ROM behavior and native CGB APU differences
-/// are not modeled.
+/// memory/timing features. Startup state is initialized to the selected
+/// post-boot handoff profile; boot ROM execution and native CGB APU
+/// differences are not modeled.
 class MemoryBus final : public CpuBus {
 public:
     enum class Interrupt : std::uint8_t {
@@ -40,7 +41,12 @@ public:
         start,
     };
 
-    explicit MemoryBus(Cartridge& cartridge, Model model = Model::dmg) noexcept;
+    explicit MemoryBus(
+        Cartridge& cartridge,
+        Model model = Model::dmg,
+        /// Apply CGB compatibility-mode IO visibility and handoff defaults.
+        bool cgb_compatibility_mode = false
+    ) noexcept;
 
     [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
     void write8(std::uint16_t address, std::uint8_t value) override;
@@ -66,6 +72,7 @@ public:
 private:
     Cartridge& cartridge_;
     Model model_{Model::dmg};
+    bool cgb_compatibility_mode_{};
     Ppu ppu_;
     Apu apu_{};
     SerialPort serial_{};

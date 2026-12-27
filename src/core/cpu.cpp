@@ -79,6 +79,29 @@ void Cpu::reset_cgb() noexcept {
     step_cycles_ = 0;
 }
 
+void Cpu::reset_cgb_compatibility(std::uint8_t initial_b) noexcept {
+    // CGB boot ROM state for a monochrome cartridge. B is the documented
+    // title-derived seed where applicable; the caller supplies that checksum.
+    registers_ = {};
+    registers_.a = 0x11;
+    registers_.f = 0x80;
+    registers_.b = initial_b;
+    registers_.c = 0x00;
+    registers_.d = 0x00;
+    registers_.e = 0x08;
+    registers_.set_hl(initial_b == 0x43U || initial_b == 0x58U
+        ? 0x991AU : 0x007CU);
+    registers_.sp = 0xFFFE;
+    registers_.pc = 0x0100;
+    ime_ = false;
+    halted_ = false;
+    stopped_ = false;
+    locked_ = false;
+    halt_bug_ = false;
+    ime_enable_delay_ = 0;
+    step_cycles_ = 0;
+}
+
 std::uint32_t Cpu::step(CpuBus& bus) {
     step_cycles_ = 0;
     if (locked_ || stopped_) {

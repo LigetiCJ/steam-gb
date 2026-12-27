@@ -36,17 +36,46 @@ constexpr DmaBus dma_bus_for_address(std::uint16_t address) noexcept {
 
 } // namespace
 
-MemoryBus::MemoryBus(Cartridge& cartridge, Model model) noexcept
-    : cartridge_(cartridge), model_(model), ppu_(model) {
+MemoryBus::MemoryBus(
+    Cartridge& cartridge,
+    Model model,
+    bool cgb_compatibility_mode
+) noexcept
+    : cartridge_(cartridge),
+      model_(model),
+      cgb_compatibility_mode_(model == Model::cgb && cgb_compatibility_mode),
+      ppu_(model) {
     io_.fill(0xFF);
-    // The CPU starts at $0100 with the boot ROM skipped, so initialize the
-    // DMG-visible bus registers to the boot-ROM handoff state as well.
+    // Initialize the visible bus state for the selected post-boot profile.
+    // CGB divider phase is deterministic here, not a claim about its
+    // boot-ROM-dependent hardware handoff value.
     io_[0x01] = 0x00; // SB
-    io_[0x02] = 0x7E; // SC
-    // The DIV high byte is $AB at the PC=$0100 handoff; its low bits are not
-    // documented. This phase aligns the 16-T unconditional entry JP and
-    // Mooneye boot_div-dmgABCmgb's samples (AC, AD, AD, AE, AF, B1).
-    divider_counter_ = 0xABCF;
+    io_[0x46] = model_ == Model::cgb ? 0x00 : 0xFF; // DMA
+    if (model_ == Model::cgb) {
+        joypad_select_ = 0x30;
+        divider_counter_ = 0;
+        serial_.reset_post_boot(!cgb_compatibility_mode_);
+        if (cgb_compatibility_mode_) {
+            // The monochrome-game CGB boot path leaves these palette indices
+            // at the values observed by Mooneye boot_hwio-C.
+            ppu_.write_cgb_register(0xFF68U, 0xC8U);
+            ppu_.write_cgb_register(0xFF6AU, 0x90U);
+        }
+        io_[0x56] = 0x3E;
+        io_[0x72] = 0x00;
+        io_[0x73] = 0x00;
+        io_[0x74] = 0x00;
+        io_[0x75] = 0x00;
+        hdma_source_high_ = 0xFF;
+        hdma_source_low_ = 0xF0;
+        hdma_destination_high_ = 0x1F;
+        hdma_destination_low_ = 0xF0;
+    } else {
+        // The DIV high byte is $AB at the DMG handoff; its lower phase is
+        // selected to match the DMG-ABC startup probes.
+        divider_counter_ = 0xABCF;
+        serial_.reset_post_boot(false);
+    }
     interrupt_flags_ = 0x01; // VBlank IF is set at the DMG handoff.
     apu_.reset_dmg_post_boot();
 }
@@ -104,6 +133,12 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
     if (address == 0xFF1FU) {
         return 0xFF; // Unused NR register; APU's generic register slot is not mapped.
     }
+    if (model_ == Model::cgb &&
+        (address == 0xFF76U || address == 0xFF77U)) {
+        // The CGB PCM taps are read-only. The post-boot channel outputs are
+        // modeled as silent until the APU's CGB mixer path is implemented.
+        return 0x00;
+    }
     if (address >= 0xFF10U && address <= 0xFF3FU) {
         return apu_.read(address);
     }
@@ -112,21 +147,40 @@ std::uint8_t MemoryBus::read8(std::uint16_t address) {
         return ppu_.read_register(address);
     }
     if (address == 0xFF4FU || (address >= 0xFF68U && address <= 0xFF6CU)) {
-        return model_ == Model::cgb ? ppu_.read_cgb_register(address) : 0xFFU;
+        if (model_ != Model::cgb ||
+            (cgb_compatibility_mode_ &&
+             (address == 0xFF69U || address == 0xFF6BU ||
+              address == 0xFF6CU))) {
+            return 0xFFU;
+        }
+        return ppu_.read_cgb_register(address);
     }
     if (address == kKey1Address) {
-        return model_ == Model::cgb
+        return model_ == Model::cgb && !cgb_compatibility_mode_
             ? static_cast<std::uint8_t>(0x7EU | (double_speed_ ? 0x80U : 0U) |
                                         (speed_prepare_ ? 0x01U : 0U))
             : 0xFFU;
     }
     if (address == kSvbkAddress) {
-        return model_ == Model::cgb
+        return model_ == Model::cgb && !cgb_compatibility_mode_
             ? static_cast<std::uint8_t>(0xF8U | wram_bank_)
             : 0xFFU;
     }
+    if (address == 0xFF56U) {
+        return model_ == Model::cgb && !cgb_compatibility_mode_
+            ? io_[address - 0xFF00U] : 0xFFU;
+    }
+    if (address >= 0xFF72U && address <= 0xFF75U && model_ == Model::cgb) {
+        if (address == 0xFF74U && cgb_compatibility_mode_) {
+            return 0xFFU;
+        }
+        if (address == 0xFF75U) {
+            return static_cast<std::uint8_t>(0x8FU | (io_[0x75] & 0x70U));
+        }
+        return io_[address - 0xFF00U];
+    }
     if (model_ == Model::cgb && address >= kHdma1Address &&
-        address <= kHdma5Address) {
+        address <= kHdma5Address && !cgb_compatibility_mode_) {
         switch (address) {
         case 0xFF51: return hdma_source_high_;
         case 0xFF52: return static_cast<std::uint8_t>(0x0FU | hdma_source_low_);
@@ -247,19 +301,19 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         return;
     }
     if (address == kKey1Address) {
-        if (model_ == Model::cgb) {
+        if (model_ == Model::cgb && !cgb_compatibility_mode_) {
             speed_prepare_ = (value & 0x01U) != 0;
         }
         return;
     }
     if (address == kSvbkAddress) {
-        if (model_ == Model::cgb) {
+        if (model_ == Model::cgb && !cgb_compatibility_mode_) {
             wram_bank_ = value & 0x07U;
         }
         return;
     }
     if (model_ == Model::cgb && address >= kHdma1Address &&
-        address <= kHdma5Address) {
+        address <= kHdma5Address && !cgb_compatibility_mode_) {
         switch (address) {
         case 0xFF51:
             if (!hdma_active_) hdma_source_high_ = value;
@@ -306,6 +360,21 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         }
         return;
     }
+    if (address == 0xFF56U && model_ == Model::cgb &&
+        !cgb_compatibility_mode_) {
+        io_[address - 0xFF00U] = static_cast<std::uint8_t>(
+            (value & 0xC1U) | 0x3EU
+        );
+        return;
+    }
+    if (address >= 0xFF72U && address <= 0xFF75U && model_ == Model::cgb) {
+        if (address == 0xFF74U && cgb_compatibility_mode_) {
+            return;
+        }
+        io_[address - 0xFF00U] = address == 0xFF75U
+            ? static_cast<std::uint8_t>(value & 0x70U) : value;
+        return;
+    }
     if ((address >= 0xFF40U && address <= 0xFF45U) ||
         (address >= 0xFF47U && address <= 0xFF4BU)) {
         const auto requests = ppu_.write_register(address, value);
@@ -318,7 +387,9 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
         return;
     }
     if (address == 0xFF4FU || (address >= 0xFF68U && address <= 0xFF6CU)) {
-        if (model_ == Model::cgb) {
+        if (model_ == Model::cgb &&
+            !(cgb_compatibility_mode_ &&
+              address >= 0xFF68U)) {
             ppu_.write_cgb_register(address, value);
         }
         return;

@@ -77,9 +77,11 @@ permission from the rights holder.
   into CTest yet.
 - The first native CGB PPU milestone supports VBK-banked VRAM/map attributes,
   BG/OBJ palette RAM and RGB555 output, CGB BG/OBJ priority, and OAM-index
-  priority (plus the writable OPRI selector). It does not yet implement the
-  CGB boot ROM/post-boot sequence, KEY0 locking, HDMA, CGB WRAM banking,
-  double-speed CPU/timer/serial operation, or CGB-specific APU behavior.
+  priority (plus the writable OPRI selector). Follow-up work now models the
+  documented native-CGB and CGB compatibility-mode CPU/IO handoff values,
+  KEY0's post-boot lock, HDMA, WRAM banking, and double-speed CPU/timer
+  operation. It still does not execute a CGB boot ROM or implement CGB-specific
+  APU behavior; CGB serial fast mode is also incomplete.
 - Preserve applicable upstream notices if test material is ever redistributed.
   The no-license Blargg/MBC3 tester assets must not be redistributed without
   permission. All test assets must remain separate from product ROMs and
@@ -135,8 +137,11 @@ claim of full compatibility.
   reload-write tests and Blargg `instr_timing.gb` now pass.
 - **Unverified / unsupported:** `interrupt_time.gb` requires CGB speed
   switching and is not a DMG test.
-  Mealybug image comparisons, Blargg CGB sound, MagenTests' HDMA/KEY0 cases,
-  and CGB boot-dependent tests remain unsupported.
+  Mealybug image comparisons, Blargg CGB sound, and MagenTests' HDMA case
+  remain unsupported. Mooneye `boot_div-cgbABCDE` and `boot_div-cgb0` remain
+  unsupported: Pan Docs records the CGB DIV handoff phase as unknown and
+  boot-ROM/header-timing-dependent, so a post-boot-only runner cannot reproduce
+  those startup samples without emulating the absent boot-ROM sequence.
 
 ## Native CGB PPU milestone (2026-12-27)
 
@@ -152,6 +157,14 @@ claim of full compatibility.
 - CGB core unit tests cover VBK separation, BG palette index/data behavior,
   map-attribute tile-bank/palette selection, RGB555 conversion, and isolation
   of CGB registers from the DMG model.
+- **Mooneye CGB compatibility handoff:** `boot_regs-cgb`, `boot_hwio-C`, and
+  `bits/unused_hwio-C` pass with `--model cgb`. The runner selects native CGB
+  versus compatibility-mode CPU/IO handoff based on the cartridge CGB flag.
+- **MagenTests `key0_lock_after_boot.gbc`:** the third-frame render is uniformly
+  green (23,040 pixels), confirming that the post-boot KEY0 write is locked out.
+- **Unsupported CGB divider probes:** `boot_div-cgbABCDE` and `boot_div-cgb0`
+  fail against the deterministic zero-phase baseline and are not claimed as
+  supported; their expected handoff phase depends on boot-ROM execution.
 
 The optional runner is built with `-DSTEAMGB_BUILD_ROM_TEST_RUNNER=ON`.
 `steamgb-mooneye-runner <test.gb>` recognizes the Mooneye breakpoint/register

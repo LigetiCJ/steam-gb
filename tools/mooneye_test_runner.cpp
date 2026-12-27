@@ -50,10 +50,31 @@ Result run_rom(
     std::uint16_t& last_pc,
     std::uint8_t& last_opcode
 ) {
-    steamgb::MemoryBus bus(cartridge, model);
+    const bool cgb_compatibility_mode = model == steamgb::Model::cgb &&
+        (cartridge.header().cgb_flag & 0x80U) == 0;
+    steamgb::MemoryBus bus(cartridge, model, cgb_compatibility_mode);
     steamgb::Cpu cpu;
-    if (model == steamgb::Model::cgb) cpu.reset_cgb();
-    else cpu.reset_dmg();
+    if (model != steamgb::Model::cgb) {
+        cpu.reset_dmg();
+    } else if (cgb_compatibility_mode) {
+        std::uint8_t initial_b = 0;
+        const auto old_licensee = cartridge.read(0x014BU);
+        const bool title_checksum_is_used =
+            old_licensee == 0x01U ||
+            (old_licensee == 0x33U &&
+             cartridge.read(0x0144U) == static_cast<std::uint8_t>('0') &&
+             cartridge.read(0x0145U) == static_cast<std::uint8_t>('1'));
+        if (title_checksum_is_used) {
+            for (std::uint16_t address = 0x0134U; address <= 0x0143U; ++address) {
+                initial_b = static_cast<std::uint8_t>(
+                    initial_b + cartridge.read(address)
+                );
+            }
+        }
+        cpu.reset_cgb_compatibility(initial_b);
+    } else {
+        cpu.reset_cgb();
+    }
     elapsed_cycles = 0;
 
     while (elapsed_cycles < cycle_limit) {

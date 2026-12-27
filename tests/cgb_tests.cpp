@@ -112,6 +112,55 @@ void test_dmg_register_isolation(steamgb::Cartridge& cartridge) {
           "DMG VRAM mapping is unchanged by CGB register writes");
 }
 
+void test_cgb_post_boot_profiles(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus native(cartridge, steamgb::Model::cgb);
+    check(native.read8(0xFF00) == 0xFF && native.read8(0xFF02) == 0x7F &&
+              native.read8(0xFF46) == 0x00,
+          "native CGB starts with its joypad, serial, and DMA handoff values");
+    check(native.read8(0xFF4D) == 0x7E && native.read8(0xFF4F) == 0xFE &&
+              native.read8(0xFF51) == 0xFF &&
+              native.read8(0xFF52) == 0xFF &&
+              native.read8(0xFF53) == 0xFF &&
+              native.read8(0xFF54) == 0xFF &&
+              native.read8(0xFF55) == 0xFF,
+          "native CGB extension registers expose their post-boot defaults");
+    check(native.read8(0xFF56) == 0x3E && native.read8(0xFF70) == 0xF9 &&
+              native.read8(0xFF72) == 0x00 &&
+              native.read8(0xFF73) == 0x00 &&
+              native.read8(0xFF74) == 0x00 &&
+              native.read8(0xFF75) == 0x8F,
+          "native CGB IR, WRAM, and undocumented registers start at handoff values");
+
+    steamgb::MemoryBus compatibility(
+        cartridge, steamgb::Model::cgb, true);
+    check(compatibility.read8(0xFF02) == 0x7E &&
+              compatibility.read8(0xFF4D) == 0xFF &&
+              compatibility.read8(0xFF4F) == 0xFE &&
+              compatibility.read8(0xFF51) == 0xFF &&
+              compatibility.read8(0xFF56) == 0xFF &&
+              compatibility.read8(0xFF70) == 0xFF,
+          "CGB compatibility startup masks native-only IO registers");
+    check(compatibility.read8(0xFF68) == 0xC8 &&
+              compatibility.read8(0xFF6A) == 0xD0 &&
+              compatibility.read8(0xFF69) == 0xFF &&
+              compatibility.read8(0xFF6B) == 0xFF,
+          "CGB compatibility palette ports retain their boot-ROM index state");
+    compatibility.write8(0xFF4C, 0x04);
+    check(compatibility.read8(0xFF4C) == 0xFF,
+          "post-boot KEY0 remains locked against cartridge writes");
+
+    steamgb::Cpu cpu;
+    cpu.reset_cgb_compatibility();
+    const auto& registers = cpu.registers();
+    check(registers.a == 0x11 && registers.f == 0x80 &&
+              registers.bc() == 0x0000 && registers.de() == 0x0008 &&
+              registers.hl() == 0x007C && registers.pc == 0x0100,
+          "CGB compatibility CPU starts at the documented post-boot state");
+    cpu.reset_cgb_compatibility(0x43);
+    check(cpu.registers().b == 0x43 && cpu.registers().hl() == 0x991A,
+          "CGB compatibility boot register seed selects the checksum-dependent HL");
+}
+
 void test_wram_banking(steamgb::MemoryBus& bus) {
     bus.write8(0xC123, 0x11);
     bus.write8(0xD123, 0x21);
@@ -239,6 +288,7 @@ int main() {
     test_hdma(cgb);
     test_cgb_attributes_and_rgb_rendering(cgb);
     test_dmg_register_isolation(cartridge);
+    test_cgb_post_boot_profiles(cartridge);
     test_speed_switch(cartridge);
     std::error_code ignored;
     std::filesystem::remove(rom_path, ignored);

@@ -11,6 +11,15 @@ constexpr std::uint8_t kInternalClockBit = 0x01;
 
 } // namespace
 
+void SerialPort::reset_post_boot(bool cgb) noexcept {
+    data_ = 0;
+    control_ = static_cast<std::uint8_t>(cgb ? 0x7FU : 0x7EU);
+    bits_remaining_ = 0;
+    cycles_to_edge_ = 0;
+    transmitted_byte_ = 0;
+    output_.clear();
+}
+
 std::uint8_t SerialPort::read(std::uint16_t address) const noexcept {
     if (address == 0xFF01U) {
         return data_;
