@@ -94,13 +94,15 @@ claim of full compatibility.
   serial `boot_sclk_align-dmgABCmgb`, and `unused_hwio-GS`, timer
   `tima_reload/tima_write_reloading/tma_write_reloading/tim00/tim01/tim10/tim11`,
   MBC1 `bits_mode/bits_bank1/bits_bank2/bits_ramg`,
-  MBC2 `bits_romb/bits_ramg/ram`, MBC5 `rom_512kb`, PPU `stat_lyc_onoff`,
-  `vblank_stat_intr-GS`, `stat_irq_blocking`, and the mode-0/mode-3 interrupt
-  tests. OAM DMA `basic/reg_read/start/timing/restart/sources-GS` and
+  MBC2 `bits_romb/bits_ramg/ram`, MBC5 `rom_512kb`, and PPU
+  `hblank_ly_scx_timing-GS`, `intr_1_2_timing-GS`, `intr_2_0_timing`,
+  `intr_2_mode0_timing`, `intr_2_mode3_timing`, `intr_2_oam_ok_timing`,
+  `stat_lyc_onoff`, `vblank_stat_intr-GS`, and `stat_irq_blocking`.
+  OAM DMA `basic/reg_read/start/timing/restart/sources-GS` and
   CALL/JP/RET/PUSH/RST interrupt/stack timing probes that overlap DMA also pass
-  after bus arbitration fixes. In the full 12-ROM PPU acceptance group, 8 pass;
-  the remaining LCD-on/HBlank/SCX and sprite-interrupt timing tests are listed
-  below. The full 75-ROM acceptance tree is 62/75 on this DMG-ABC post-boot
+  after bus arbitration fixes. In the full 12-ROM PPU acceptance group, 10 pass;
+  the remaining PPU timing tests are listed below. The full 75-ROM acceptance
+  tree is currently 64/75 on this DMG-ABC post-boot
   runner; nine failures are other boot-model variants.
 - **Mooneye mapper ROMs:** all 28 emulator-only MBC1/MBC2/MBC5 ROMs pass,
   including MBC1 multicart banking.
@@ -116,14 +118,14 @@ claim of full compatibility.
 - **Blargg APU pass:** DMG sound singles `01`–`08` and `11` pass. The aggregate
   reports failures in tests `09`, `10`, and `12`.
 - **Known failures / incomplete fidelity:** Mooneye's
-  `lcdon_timing-GS`, `lcdon_write_timing-GS`, `hblank_ly_scx_timing-GS`, and
-  `intr_2_mode0_timing_sprites` fail. LCD-on and HBlank edges need tighter
-  CPU/PPU access-phase scheduling; sprite mode-3 fetch penalties are modeled
-  but the interrupt-timing ROM still fails. Blargg `oam_bug.gb` fails because
-  DMG OAM corruption is not implemented. Blargg DMG-sound `08-len ctr during
-  active-wave-RAM cases `09`, `10`, and `12` still fail because bus samples
-  cannot yet align to channel-3's exact fetch T-cycle. Both Mooneye TIMA/TMA
-  reload-write tests and Blargg `instr_timing.gb` now pass.
+  `intr_2_mode0_timing_sprites`, `lcdon_timing-GS`, and
+  `lcdon_write_timing-GS` fail. Address-specific bus phases, STAT read windows,
+  and the OAM scan lock edge pass HBlank/SCX and non-sprite mode-0/mode-3
+  probes; the remaining sprite interrupt and LCD-on timing still need finer
+  PPU edge/strobe modeling. Blargg `oam_bug.gb` awaits final DMG OAM corruption
+  validation. Blargg active-wave-RAM cases `09`, `10`, and `12` still fail
+  because channel-3 latch and CPU access strobes are not yet synchronized.
+  Both Mooneye TIMA/TMA reload-write tests and Blargg `instr_timing.gb` pass.
 - **Unverified / unsupported:** `interrupt_time.gb` requires CGB speed
   switching and is not a DMG test.
   Mealybug image comparisons, Blargg CGB sound, MagenTests' CGB

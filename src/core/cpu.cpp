@@ -420,14 +420,28 @@ void Cpu::cycle(CpuBus& bus) {
 }
 
 std::uint8_t Cpu::read_bus(CpuBus& bus, std::uint16_t address) {
-    const auto value = bus.read8(address);
-    cycle(bus);
+    const auto value = bus.read8_cycle(address);
+    step_cycles_ += 4;
+    return value;
+}
+
+std::uint8_t Cpu::read_bus_with_idu(
+    CpuBus& bus, std::uint16_t address, std::uint16_t idu_address) {
+    const auto value = bus.read8_cycle_with_idu(address, idu_address);
+    step_cycles_ += 4;
     return value;
 }
 
 void Cpu::write_bus(CpuBus& bus, std::uint16_t address, std::uint8_t value) {
-    bus.write8(address, value);
-    cycle(bus);
+    bus.write8_cycle(address, value);
+    step_cycles_ += 4;
+}
+
+void Cpu::write_bus_with_idu(
+    CpuBus& bus, std::uint16_t address, std::uint8_t value,
+    std::uint16_t idu_address) {
+    bus.write8_cycle_with_idu(address, value, idu_address);
+    step_cycles_ += 4;
 }
 
 std::uint8_t Cpu::fetch_opcode(CpuBus& bus) {

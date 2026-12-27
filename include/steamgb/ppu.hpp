@@ -11,9 +11,9 @@ namespace steamgb {
 /// and OBJ fetch penalties, but uses scanline rendering rather than a pixel
 /// FIFO; mid-line register effects and window timing penalties are not modeled. Also
 /// omits STAT-write/OAM-corruption quirks and line-153's LY reset. Starts at
-/// the documented DMG post-boot handoff state. The CPU bus advances this unit
-/// in four-T-cycle chunks, so CPU accesses on a PPU transition cannot be
-/// resolved at their exact sub-cycle sampling point.
+/// the documented DMG post-boot handoff state. STAT reads can carry a
+/// four-dot read-cycle context, and CPU register writes can carry their T4F
+/// phase, for edge-sensitive bus behavior.
 class Ppu final {
 public:
     static constexpr std::size_t kWidth = 160;
@@ -21,9 +21,45 @@ public:
     static constexpr std::size_t kFrameBytes = kWidth * kHeight * 4;
     using Frame = std::array<std::uint8_t, kFrameBytes>;
 
+    /// Captures the PPU-side state at the beginning of one STAT read M-cycle.
+    /// Obtain with begin_status_read(), then pass to read_status() after the
+    /// CPU/bus has advanced exactly four T-cycles to its data sampling point.
+    class StatusReadContext final {
+    private:
+        friend class Ppu;
+        std::uint16_t dot_{};
+        std::uint16_t mode3_end_{};
+        std::uint8_t mode_{};
+        std::uint8_t ly_{};
+        bool coincidence_{};
+        bool lcd_enabled_{};
+    };
+
+    /// Captures the PPU phase at the beginning of a CPU OAM-write M-cycle.
+    /// Pass it with the write at the bus's CUPA/strobe event, not at cycle
+    /// start or after the cycle has been fully advanced.
+    class OamWriteContext final {
+    private:
+        friend class Ppu;
+        std::uint16_t dot_{};
+        std::uint8_t ly_{};
+        std::uint8_t mode_{};
+        bool lcd_enabled_{};
+    };
+
     Ppu() noexcept;
 
     [[nodiscard]] std::uint8_t read_register(std::uint16_t address) const noexcept;
+    [[nodiscard]] StatusReadContext begin_status_read() const noexcept;
+    [[nodiscard]] std::uint8_t read_status(
+        const StatusReadContext& context
+    ) const noexcept;
+    /// Use for CPU register writes delivered at the bus's T4F callback;
+    /// direct PPU tests/tools should use write_register().
+    [[nodiscard]] std::uint8_t cpu_write_register(
+        std::uint16_t address,
+        std::uint8_t value
+    ) noexcept;
     /// Returns IF bits requested by a STAT edge, if any.
     [[nodiscard]] std::uint8_t write_register(
         std::uint16_t address,
@@ -36,6 +72,16 @@ public:
     void cpu_write_vram(std::uint16_t address, std::uint8_t value) noexcept;
     [[nodiscard]] std::uint8_t cpu_read_oam(std::uint16_t address) const noexcept;
     void cpu_write_oam(std::uint16_t address, std::uint8_t value) noexcept;
+    /// Begin before advancing a CPU OAM-write M-cycle. The bus must perform
+    /// DMA arbitration and pass this token once at the write-strobe event.
+    [[nodiscard]] OamWriteContext begin_cpu_oam_write() const noexcept;
+    /// The contextual overload admits only a mode-2-to-3 CUPA/permit overlap;
+    /// all other mode locks match the ordinary overload above.
+    void cpu_write_oam(
+        std::uint16_t address,
+        std::uint8_t value,
+        const OamWriteContext& context
+    ) noexcept;
 
     [[nodiscard]] std::uint8_t dma_read_vram(std::uint16_t address) const noexcept;
     void dma_write_oam(std::uint8_t offset, std::uint8_t value) noexcept;
@@ -79,6 +125,7 @@ private:
 
     [[nodiscard]] std::uint8_t stat_value() const noexcept;
     [[nodiscard]] std::uint8_t update_stat_line() noexcept;
+    [[nodiscard]] bool cpu_oam_read_locked() const noexcept;
     [[nodiscard]] std::uint16_t mode3_penalty() const noexcept;
     void set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept;
     void render_scanline() noexcept;

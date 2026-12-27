@@ -51,6 +51,68 @@ std::uint8_t Ppu::read_register(std::uint16_t address) const noexcept {
     }
 }
 
+Ppu::StatusReadContext Ppu::begin_status_read() const noexcept {
+    StatusReadContext context;
+    context.dot_ = dot_;
+    context.mode3_end_ = mode3_end_;
+    context.mode_ = mode();
+    context.ly_ = ly_;
+    context.coincidence_ = coincidence_;
+    context.lcd_enabled_ = lcd_enabled();
+    return context;
+}
+
+std::uint8_t Ppu::read_status(
+    const StatusReadContext& context
+) const noexcept {
+    auto value = stat_value();
+    const auto sampled_mode = mode();
+    if (!context.lcd_enabled_ || !lcd_enabled() ||
+        context.mode_ == sampled_mode) {
+        return value;
+    }
+
+    bool latch_pre_transition = true;
+    if (context.mode_ == kStatMode3 && sampled_mode == kStatMode0) {
+        // mode3_end_ is the PPU-visible XYMU edge. WODU leads its ALET-grid
+        // capture by one dot and is phased +0.556 within that dot: a delta of
+        // 3 gives WODU at +2.556 (POST), while delta 4 gives +3.556 (PRE).
+        const auto dots_to_mode0 =
+            static_cast<std::uint16_t>(context.mode3_end_ - context.dot_);
+        latch_pre_transition = dots_to_mode0 == 4U;
+    }
+
+    if (latch_pre_transition) {
+        value = static_cast<std::uint8_t>(
+            (value & 0xFCU) | (context.mode_ & 0x03U)
+        );
+    }
+    // On a LY boundary, a newly asserted coincidence bit remains PRE through
+    // the NOT_IF1 read window. A deasserting comparison has settled by
+    // data_phase and reads POST (the LYC stale-read test verifies this edge).
+    if (context.lcd_enabled_ && lcd_enabled() &&
+        context.ly_ != ly_ && !context.coincidence_ && coincidence_) {
+        value = static_cast<std::uint8_t>(
+            value & ~0x04U
+        );
+    }
+    return value;
+}
+
+std::uint8_t Ppu::cpu_write_register(
+    std::uint16_t address,
+    std::uint8_t value
+) noexcept {
+    const bool was_enabled = lcd_enabled();
+    const auto requests = write_register(address, value);
+    if (address == 0xFF40U && !was_enabled && lcd_enabled()) {
+        // CUPA rises at T3; the CPU bus callback is after three T advances at
+        // T4F. Carry the one elapsed dot into LCD-on's first-line phase.
+        ++dot_;
+    }
+    return requests;
+}
+
 std::uint8_t Ppu::write_register(
     std::uint16_t address,
     std::uint8_t value
@@ -194,7 +256,7 @@ void Ppu::cpu_write_vram(std::uint16_t address, std::uint8_t value) noexcept {
 
 std::uint8_t Ppu::cpu_read_oam(std::uint16_t address) const noexcept {
     if (address < 0xFE00U || address > 0xFE9FU ||
-        (lcd_enabled() && (mode_ == kStatMode2 || mode_ == kStatMode3))) {
+        cpu_oam_read_locked()) {
         return 0xFF;
     }
     return oam_[address - 0xFE00U];
@@ -203,6 +265,47 @@ std::uint8_t Ppu::cpu_read_oam(std::uint16_t address) const noexcept {
 void Ppu::cpu_write_oam(std::uint16_t address, std::uint8_t value) noexcept {
     if (address >= 0xFE00U && address <= 0xFE9FU &&
         (!lcd_enabled() || (mode_ != kStatMode2 && mode_ != kStatMode3))) {
+        oam_[address - 0xFE00U] = value;
+    }
+}
+
+Ppu::OamWriteContext Ppu::begin_cpu_oam_write() const noexcept {
+    OamWriteContext context;
+    context.dot_ = dot_;
+    context.ly_ = ly_;
+    context.mode_ = mode();
+    context.lcd_enabled_ = lcd_enabled();
+    return context;
+}
+
+void Ppu::cpu_write_oam(
+    std::uint16_t address,
+    std::uint8_t value,
+    const OamWriteContext& context
+) noexcept {
+    if (address < 0xFE00U || address > 0xFE9FU) {
+        return;
+    }
+
+    const bool mode_locked =
+        lcd_enabled() && (mode_ == kStatMode2 || mode_ == kStatMode3);
+    if (!mode_locked) {
+        oam_[address - 0xFE00U] = value;
+        return;
+    }
+
+    // CUPA is high from T3 start through mid-T4. The measured AJUJ permit is
+    // 6.502 ns wide, from AVAP+2.318 to AVAP+8.820 ns. On the integer-dot
+    // schedule this overlaps CUPA only when AVAP is two or three dots after
+    // this CPU M-cycle began (T3/T4); the adjacent cycle slots are outside it.
+    const bool mode2_to_mode3_straddle =
+        context.lcd_enabled_ && context.mode_ == kStatMode2 &&
+        context.ly_ == ly_ && context.dot_ < kMode2Dots &&
+        mode_ == kStatMode3 && dot_ >= context.dot_ &&
+        dot_ - context.dot_ <= 4U &&
+        kMode2Dots - context.dot_ >= 2U &&
+        kMode2Dots - context.dot_ <= 3U;
+    if (mode2_to_mode3_straddle) {
         oam_[address - 0xFE00U] = value;
     }
 }
@@ -248,6 +351,23 @@ std::uint8_t Ppu::stat_value() const noexcept {
         (coincidence_ ? 0x04U : 0U) |
         mode()
     );
+}
+
+bool Ppu::cpu_oam_read_locked() const noexcept {
+    if (!lcd_enabled()) {
+        return false;
+    }
+    if (mode_ == kStatMode2 || mode_ == kStatMode3) {
+        return true;
+    }
+
+    // The T3R CPU OAM sample can land on the last HBlank dot. The OAM scan
+    // lock asserts at the incoming visible-line boundary, before STAT/LY's
+    // dot-456 update is represented by this dot-stepped state.
+    const bool next_line_visible =
+        ly_ + 1U < kHeight || ly_ == 153U;
+    return mode_ == kStatMode0 && next_line_visible &&
+           dot_ == kDotsPerLine - 1U;
 }
 
 std::uint8_t Ppu::update_stat_line() noexcept {
@@ -311,8 +431,13 @@ std::uint16_t Ppu::mode3_penalty() const noexcept {
         }
         if (oam_x == 0) {
             // An OBJ at X=0 is wholly off-screen but always incurs the
-            // documented 11-dot fetch penalty.
-            penalty += 11;
+            // documented 11-dot initial fetch penalty. Further OBJs in the
+            // same BG tile only pay their six-dot fetch cost.
+            const int tile = (oam_x + scx) / 8;
+            penalty = static_cast<std::uint16_t>(
+                penalty + (tile == previous_tile ? 6 : 11)
+            );
+            previous_tile = tile;
             continue;
         }
 

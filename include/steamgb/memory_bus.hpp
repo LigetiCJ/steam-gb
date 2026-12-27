@@ -44,6 +44,13 @@ public:
     [[nodiscard]] std::uint8_t read8(std::uint16_t address) override;
     void write8(std::uint16_t address, std::uint8_t value) override;
     void tick(std::uint32_t t_cycles) override;
+    [[nodiscard]] std::uint8_t read8_cycle(std::uint16_t address) override;
+    void write8_cycle(std::uint16_t address, std::uint8_t value) override;
+    [[nodiscard]] std::uint8_t read8_cycle_with_idu(
+        std::uint16_t address, std::uint16_t idu_address) override;
+    void write8_cycle_with_idu(
+        std::uint16_t address, std::uint8_t value,
+        std::uint16_t idu_address) override;
     [[nodiscard]] std::span<const std::uint8_t> frame_rgba() const noexcept;
     [[nodiscard]] bool consume_frame_ready() noexcept;
     [[nodiscard]] std::vector<Apu::StereoSample> take_audio_samples();
@@ -90,10 +97,17 @@ private:
     [[nodiscard]] bool timer_input() const noexcept;
     void update_timer_input(bool previous_input) noexcept;
     void increment_timer() noexcept;
+    void request_ppu_interrupts(std::uint8_t requests) noexcept;
     void update_joypad_interrupt(std::uint8_t previous_lines) noexcept;
     [[nodiscard]] bool dma_blocks_cpu_address(std::uint16_t address) const noexcept;
     [[nodiscard]] std::uint8_t dma_read(std::uint16_t address) const noexcept;
     void tick_oam_dma() noexcept;
+    [[nodiscard]] std::uint8_t read8_cycle_impl(
+        std::uint16_t address, bool with_idu, std::uint16_t idu_address);
+    void write8_cycle_impl(
+        std::uint16_t address, std::uint8_t value,
+        bool with_idu, std::uint16_t idu_address);
+    void advance_t_cycles(std::uint32_t t_cycles);
 };
 
 } // namespace steamgb

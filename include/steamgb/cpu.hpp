@@ -10,6 +10,48 @@ public:
     [[nodiscard]] virtual std::uint8_t read8(std::uint16_t address) = 0;
     virtual void write8(std::uint16_t address, std::uint8_t value) = 0;
     virtual void tick(std::uint32_t t_cycles) = 0;
+
+    /// Report a 16-bit increment/decrement-unit address. Buses without
+    /// model-specific IDU behavior may ignore it.
+    virtual void idu16(std::uint16_t address) { (void)address; }
+
+    /// Combine an IDU address event with a memory access. Simple buses retain
+    /// their ordinary memory behavior by default.
+    [[nodiscard]] virtual std::uint8_t read8_with_idu(
+        std::uint16_t address, std::uint16_t idu_address) {
+        idu16(idu_address);
+        return read8(address);
+    }
+    virtual void write8_with_idu(
+        std::uint16_t address, std::uint8_t value, std::uint16_t idu_address) {
+        idu16(idu_address);
+        write8(address, value);
+    }
+
+    /// One four-T-cycle CPU access. Legacy buses retain access-before-tick.
+    [[nodiscard]] virtual std::uint8_t read8_cycle(std::uint16_t address) {
+        const auto value = read8(address);
+        tick(4);
+        return value;
+    }
+    virtual void write8_cycle(std::uint16_t address, std::uint8_t value) {
+        write8(address, value);
+        tick(4);
+    }
+
+    /// IDU-aware cycle variants allow hardware-aware buses to place both
+    /// events at the same address-specific sample phase.
+    [[nodiscard]] virtual std::uint8_t read8_cycle_with_idu(
+        std::uint16_t address, std::uint16_t idu_address) {
+        const auto value = read8_with_idu(address, idu_address);
+        tick(4);
+        return value;
+    }
+    virtual void write8_cycle_with_idu(
+        std::uint16_t address, std::uint8_t value, std::uint16_t idu_address) {
+        write8_with_idu(address, value, idu_address);
+        tick(4);
+    }
 };
 
 struct CpuRegisters {
@@ -64,7 +106,12 @@ private:
 
     void cycle(CpuBus& bus);
     [[nodiscard]] std::uint8_t read_bus(CpuBus& bus, std::uint16_t address);
+    [[nodiscard]] std::uint8_t read_bus_with_idu(
+        CpuBus& bus, std::uint16_t address, std::uint16_t idu_address);
     void write_bus(CpuBus& bus, std::uint16_t address, std::uint8_t value);
+    void write_bus_with_idu(
+        CpuBus& bus, std::uint16_t address, std::uint8_t value,
+        std::uint16_t idu_address);
     [[nodiscard]] std::uint8_t fetch_opcode(CpuBus& bus);
     [[nodiscard]] std::uint8_t fetch8(CpuBus& bus);
     [[nodiscard]] std::uint16_t fetch16(CpuBus& bus);

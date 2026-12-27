@@ -151,6 +151,73 @@ void test_timer_and_divider(steamgb::MemoryBus& bus) {
     check((bus.read8(0xFF0F) & 0x04U) != 0, "timer reload requests timer interrupt");
 }
 
+void test_ppu_cpu_access_phases(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus read_bus(cartridge);
+    check((read_bus.read8(0xFF41) & 0x03U) == 1,
+          "post-boot handoff initially reports PPU mode 1");
+    check((read_bus.read8_cycle(0xFF41) & 0x03U) == 1,
+          "STAT read preserves PRE mode on its transition M-cycle");
+    check((read_bus.read8(0xFF41) & 0x03U) == 2,
+          "PPU has advanced to mode 2 after the four-T read cycle");
+
+    steamgb::MemoryBus write_bus(cartridge);
+    write_bus.tick(4);  // Finish the post-boot handoff at line 0, dot 0.
+    write_bus.tick(77); // Leave three T-cycles before the mode-2 boundary.
+    write_bus.write8_cycle(0xFF43, 3); // SCX write samples at T4F, after dot 80.
+    write_bus.tick(171);
+    check((write_bus.read8(0xFF41) & 0x03U) == 0,
+          "video-register write is committed at its T4F phase");
+}
+
+void test_video_bus_reads_sample_at_t3r(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus vram_bus(cartridge);
+    vram_bus.write8(0x8000, 0x24);
+    vram_bus.tick(4);  // Mode 2, dot 0.
+    vram_bus.tick(77); // Three dots before the Mode 2->3 transition.
+    check(vram_bus.read8(0x8000) == 0x24,
+          "VRAM remains readable in mode 2 before the transition M-cycle");
+    check(vram_bus.read8_cycle(0x8000) == 0xFF,
+          "VRAM read sees the PPU edge before a coincident T3R sample");
+
+    steamgb::MemoryBus oam_bus(cartridge);
+    oam_bus.write8(0xFE00, 0x42);
+    oam_bus.tick(4);  // Mode 2, dot 0.
+    oam_bus.tick(77); // Three dots before the Mode 2->3 transition.
+    check(oam_bus.read8_cycle(0xFE00) == 0xFF,
+          "OAM read sees the PPU edge before a coincident T3R sample");
+}
+
+void test_cpu_oam_write_uses_strobe_context(steamgb::Cartridge& cartridge) {
+    const auto attempt = [&cartridge](std::uint16_t start_dot) {
+        steamgb::MemoryBus bus(cartridge);
+        bus.write8(0xFE00, 0x11); // Initialize while OAM is accessible.
+        bus.tick(4);              // Finish handoff at mode 2, dot 0.
+        bus.tick(start_dot);
+        bus.write8_cycle(0xFE00, 0xA5);
+        bus.write8(0xFF40, 0);    // Make OAM readable after the attempted write.
+        return bus.read8(0xFE00);
+    };
+
+    check(attempt(76) == 0x11,
+          "MemoryBus rejects an OAM strobe before the mode-edge permit");
+    check(attempt(77) == 0xA5,
+          "MemoryBus passes the T4F OAM strobe context to the PPU permit");
+    check(attempt(79) == 0x11,
+          "MemoryBus rejects an OAM strobe after the mode-edge permit");
+}
+
+void test_cpu_oam_write_keeps_dma_arbitration(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge);
+    bus.write8(0xC000, 0x42);
+    bus.write8(0xFF46, 0xC0);
+    bus.tick(8); // Finish DMA startup; OAM now belongs to DMA.
+    bus.write8_cycle(0xFE00, 0xA5);
+    bus.tick(640);
+    bus.write8(0xFF40, 0); // Disable LCD so the completed OAM byte is readable.
+    check(bus.read8(0xFE00) == 0x42,
+          "T4F-context OAM write remains blocked while DMA owns OAM");
+}
+
 void test_cartridge_passthrough(steamgb::MemoryBus& bus, steamgb::Cartridge& cartridge) {
     check(bus.read8(0x0000) == cartridge.read(0x0000), "fixed cartridge ROM passes through bus");
     check(bus.read8(0x4000) == cartridge.read(0x4000), "switchable cartridge ROM passes through bus");
@@ -179,6 +246,10 @@ int main() {
     test_unused_io_reads_high(bus);
     test_joypad(bus);
     test_timer_and_divider(bus);
+    test_ppu_cpu_access_phases(cartridge);
+    test_video_bus_reads_sample_at_t3r(cartridge);
+    test_cpu_oam_write_uses_strobe_context(cartridge);
+    test_cpu_oam_write_keeps_dma_arbitration(cartridge);
     test_cartridge_passthrough(bus, cartridge);
     return failures == 0 ? 0 : 1;
 }

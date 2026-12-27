@@ -154,12 +154,12 @@ after banked VRAM and CGB timing exist.
 
 ### Current project API and remaining timing gaps
 
-- `CpuBus` in `include/steamgb/cpu.hpp` exposes `read8(address)`,
-  `write8(address, value)`, and `tick(t_cycles)`. CPU bus reads and writes are
-  issued at the start of a machine-cycle operation, then `Cpu::cycle()` calls
-  `bus.tick(4)`. `MemoryBus::tick()` advances the PPU one dot per T-cycle, but
-  the CPU cannot currently sample a bus event at a selected T-cycle within that
-  four-cycle interval. There is no CGB speed-mode contract.
+- `CpuBus` in `include/steamgb/cpu.hpp` retains `read8(address)`,
+  `write8(address, value)`, and `tick(t_cycles)` for direct callers and simple
+  test buses; default CPU-cycle hooks preserve their legacy access-before-tick
+  behavior. `MemoryBus` overrides the cycle hooks with address-specific access
+  phases while advancing the PPU one dot per T-cycle. There is no CGB
+  speed-mode contract or half-T-cycle device clock.
 - Bus sample phases are address-domain specific. The
   [DMG timing specification's PPU-register read analysis](https://ajoneil.github.io/dmg-timing-spec/registers/reads.html)
   places FF40–FF4B CPU capture at the end of T4 (`data_phase`); its
@@ -167,7 +167,10 @@ after banked VRAM and CGB timing exist.
   describes the PPU-register write strobe across T3–T4. Separate
   [DMG-CPU B logic-analyzer measurements](https://iceboy.a-singer.de/doc/mem_patterns.html)
   place external-bus read sampling at T3R and writes from T2R through T4F.
-  A single generic read/write phase cannot accurately model all of these paths.
+  The current bus models external reads at T3R, PPU-register reads at the end
+  of T4, and PPU/video writes at T4F; external-bus writes and the detailed
+  within-strobe PPU write window remain incomplete. A single generic read/write
+  phase cannot accurately model all of these paths.
 - `MemoryBus` owns a `Ppu`, `Apu`, DMG serial port, timer, OAM-DMA state, WRAM,
   HRAM, IF, and IE. `Ppu` owns the single 8 KiB VRAM bank and OAM; CPU video
   accesses are gated by PPU mode. The current bus and video implementation are
@@ -175,11 +178,12 @@ after banked VRAM and CGB timing exist.
 - FF40–FF45 and FF47–FF4B are delegated to the PPU, FF46 starts bus-managed
   OAM DMA, FF10–FF3F are delegated to the APU, and FF01–FF02 are delegated to
   the serial port. IF/IE and timer state remain bus-owned.
-- The CPU-to-PPU connection is integrated but not a per-dot CPU interconnect.
-  Register/memory accesses around LCD mode transitions can land on a different
-  side of a PPU edge than real hardware. The Mooneye LCD-on/HBlank timing
-  failures are a concrete regression target for a shared sub-M-cycle event
-  scheduler, not a reason to add a guessed timing offset.
+- The CPU-to-PPU connection is address-phase-aware but not a complete
+  per-half-cycle interconnect. STAT mode reads need the documented
+  pre-transition bus-settling windows, and OAM writes can straddle the narrow
+  Mode 2→3 permit gap. The remaining Mooneye LCD-on/STAT-edge cases are
+  regression targets for those modeled windows, not reasons to add guessed
+  dot offsets.
 
 ### Current ownership and follow-up
 

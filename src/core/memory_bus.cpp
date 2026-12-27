@@ -13,6 +13,21 @@ constexpr std::uint16_t kDmaAddress = 0xFF46;
 constexpr std::uint8_t kVblankInterruptMask = 0x01;
 constexpr std::uint8_t kStatInterruptMask = 0x02;
 
+constexpr bool is_external_bus_address(std::uint16_t address) noexcept {
+    return address <= 0x7FFFU ||
+           (address >= 0xA000U && address <= 0xFDFFU);
+}
+
+constexpr bool is_ppu_register(std::uint16_t address) noexcept {
+    return (address >= 0xFF40U && address <= 0xFF45U) ||
+           (address >= 0xFF47U && address <= 0xFF4BU);
+}
+
+constexpr bool is_ppu_video_address(std::uint16_t address) noexcept {
+    return (address >= 0x8000U && address <= 0x9FFFU) ||
+           (address >= 0xFE00U && address <= 0xFEFFU);
+}
+
 enum class DmaBus : std::uint8_t {
     external,
     video,
@@ -38,9 +53,9 @@ MemoryBus::MemoryBus(Cartridge& cartridge) noexcept : cartridge_(cartridge) {
     // DMG-visible bus registers to the boot-ROM handoff state as well.
     io_[0x01] = 0x00; // SB
     io_[0x02] = 0x7E; // SC
-    // The DIV high byte is $AB at the PC=$0100 handoff; its low bits are not
-    // documented. This phase aligns the 16-T unconditional entry JP and
-    // Mooneye boot_div-dmgABCmgb's samples (AC, AD, AD, AE, AF, B1).
+    // The DIV high byte is $AB at the PC=$0100 handoff, but the divider's
+    // low byte is close to rollover. Mooneye boot_div-dmgABCmgb verifies the
+    // phase after the entry jump and six-NOP sequence: AC, AD, AD, AE, AF, B1.
     divider_counter_ = 0xABCF;
     interrupt_flags_ = 0x01; // VBlank IF is set at the DMG handoff.
     apu_.reset_dmg_post_boot();
@@ -218,13 +233,7 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
     }
     if ((address >= 0xFF40U && address <= 0xFF45U) ||
         (address >= 0xFF47U && address <= 0xFF4BU)) {
-        const auto requests = ppu_.write_register(address, value);
-        if ((requests & kVblankInterruptMask) != 0) {
-            request_interrupt(Interrupt::vblank);
-        }
-        if ((requests & kStatInterruptMask) != 0) {
-            request_interrupt(Interrupt::lcd_stat);
-        }
+        request_ppu_interrupts(ppu_.write_register(address, value));
         return;
     }
     if (address >= 0xFF4CU && address <= 0xFF7FU) {
@@ -241,23 +250,164 @@ void MemoryBus::write8(std::uint16_t address, std::uint8_t value) {
     interrupt_enable_ = value;
 }
 
+void MemoryBus::request_ppu_interrupts(std::uint8_t requests) noexcept {
+    if ((requests & kVblankInterruptMask) != 0) {
+        request_interrupt(Interrupt::vblank);
+    }
+    if ((requests & kStatInterruptMask) != 0) {
+        request_interrupt(Interrupt::lcd_stat);
+    }
+}
+
 void MemoryBus::tick(std::uint32_t t_cycles) {
     // CPU bus writes precede their four-T-cycle advance. Keep the reload-cycle
     // indication available to the next bus operation, then expire it here.
     timer_reload_cycle_ = false;
-    cartridge_.tick(t_cycles);
-    apu_.tick(t_cycles);
-    if (serial_.tick(t_cycles)) {
-        request_interrupt(Interrupt::serial);
+    advance_t_cycles(t_cycles);
+}
+
+std::uint8_t MemoryBus::read8_cycle(std::uint16_t address) {
+    return read8_cycle_impl(address, false, 0);
+}
+
+void MemoryBus::write8_cycle(std::uint16_t address, std::uint8_t value) {
+    write8_cycle_impl(address, value, false, 0);
+}
+
+std::uint8_t MemoryBus::read8_cycle_with_idu(
+    std::uint16_t address, std::uint16_t idu_address) {
+    return read8_cycle_impl(address, true, idu_address);
+}
+
+void MemoryBus::write8_cycle_with_idu(
+    std::uint16_t address, std::uint8_t value, std::uint16_t idu_address) {
+    write8_cycle_impl(address, value, true, idu_address);
+}
+
+std::uint8_t MemoryBus::read8_cycle_impl(
+    std::uint16_t address, bool with_idu, std::uint16_t idu_address) {
+    const auto access = [&]() {
+        return with_idu ? read8_with_idu(address, idu_address) : read8(address);
+    };
+
+    if (address == 0xFF41U) {
+        const auto context = ppu_.begin_status_read();
+        timer_reload_cycle_ = false;
+        advance_t_cycles(4);
+        if (with_idu) {
+            idu16(idu_address);
+        }
+        return ppu_.read_status(context);
     }
-    const auto ppu_requests = ppu_.tick(t_cycles);
-    if ((ppu_requests & kVblankInterruptMask) != 0) {
-        request_interrupt(Interrupt::vblank);
+
+    // External-bus reads sample at T3R (DMG-CPU B traces:
+    // https://iceboy.a-singer.de/doc/mem_patterns.html). At whole-T device
+    // resolution, the state immediately before that edge follows two T advances.
+    if (is_external_bus_address(address)) {
+        timer_reload_cycle_ = false;
+        advance_t_cycles(2);
+        const auto value = access();
+        advance_t_cycles(2);
+        return value;
     }
-    if ((ppu_requests & kStatInterruptMask) != 0) {
-        request_interrupt(Interrupt::lcd_stat);
+
+    if (is_ppu_video_address(address)) {
+        // Read locks engage on the PPU mode edge. When that edge coincides
+        // with video-bus T3R, resolve the device edge before the CPU sample:
+        // https://ajoneil.github.io/dmg-timing-spec/oam-vram-access/read-locks.html
+        timer_reload_cycle_ = false;
+        advance_t_cycles(3);
+        const auto value = access();
+        advance_t_cycles(1);
+        return value;
     }
+
+    // FF40-FF4B are driven combinationally by PPU state and sampled by the
+    // CPU's data_phase at the M-cycle boundary (end of T4):
+    // https://ajoneil.github.io/dmg-timing-spec/registers/reads.html
+    if (is_ppu_register(address)) {
+        timer_reload_cycle_ = false;
+        advance_t_cycles(4);
+        return access();
+    }
+
+    // Keep all other address domains on the legacy access-before-tick phase.
+    const auto value = access();
+    tick(4);
+    return value;
+}
+
+void MemoryBus::write8_cycle_impl(
+    std::uint16_t address, std::uint8_t value,
+    bool with_idu, std::uint16_t idu_address) {
+    const auto access = [&]() {
+        if (with_idu) {
+            write8_with_idu(address, value, idu_address);
+        } else {
+            write8(address, value);
+        }
+    };
+
+    if (address >= 0xFE00U && address <= 0xFE9FU) {
+        const auto context = ppu_.begin_cpu_oam_write();
+        timer_reload_cycle_ = false;
+        advance_t_cycles(3);
+        // Resolve DMA bus ownership at the write strobe before allowing the
+        // PPU's context-sensitive mode-2-to-3 permit check to commit the byte.
+        if (!dma_blocks_cpu_address(address)) {
+            if (with_idu) {
+                idu16(idu_address);
+            }
+            ppu_.cpu_write_oam(address, value, context);
+        }
+        advance_t_cycles(1);
+        return;
+    }
+
+    if (is_ppu_register(address)) {
+        timer_reload_cycle_ = false;
+        advance_t_cycles(3);
+        if (!dma_blocks_cpu_address(address)) {
+            if (with_idu) {
+                idu16(idu_address);
+            }
+            request_ppu_interrupts(ppu_.cpu_write_register(address, value));
+        }
+        advance_t_cycles(1);
+        return;
+    }
+
+    // Video-memory writes use the measured T4F end of the write interval;
+    // sample after three T advances and finish the last T:
+    // https://iceboy.a-singer.de/doc/mem_patterns.html
+    if (is_ppu_video_address(address)) {
+        timer_reload_cycle_ = false;
+        advance_t_cycles(3);
+        access();
+        advance_t_cycles(1);
+        return;
+    }
+
+    // Timer, DMA, APU, serial, and other writes retain the legacy phase.
+    access();
+    tick(4);
+}
+
+void MemoryBus::advance_t_cycles(std::uint32_t t_cycles) {
     for (std::uint32_t cycle = 0; cycle < t_cycles; ++cycle) {
+        cartridge_.tick(1);
+        apu_.tick(1);
+        if (serial_.tick(1)) {
+            request_interrupt(Interrupt::serial);
+        }
+        const auto ppu_requests = ppu_.tick(1);
+        if ((ppu_requests & kVblankInterruptMask) != 0) {
+            request_interrupt(Interrupt::vblank);
+        }
+        if ((ppu_requests & kStatInterruptMask) != 0) {
+            request_interrupt(Interrupt::lcd_stat);
+        }
+
         if (timer_reload_delay_ != 0) {
             --timer_reload_delay_;
             if (timer_reload_delay_ == 0) {

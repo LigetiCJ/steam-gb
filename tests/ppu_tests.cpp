@@ -1,4 +1,5 @@
 #include "steamgb/memory_bus.hpp"
+#include "steamgb/ppu.hpp"
 
 #include <array>
 #include <cstdint>
@@ -89,6 +90,133 @@ void test_modes_and_access(steamgb::MemoryBus& bus) {
     bus.tick(1);
     check((bus.read8(0xFF41) & 3U) == 0U,
           "mode 0 begins after the SCX fine-scroll penalty");
+}
+
+void test_stat_read_windows() {
+    steamgb::Ppu mode2_to_mode3;
+    (void)mode2_to_mode3.tick(4);  // Handoff to line 0, mode 2, dot 0.
+    (void)mode2_to_mode3.tick(76); // Mode 2, dot 76.
+    const auto mode2_context = mode2_to_mode3.begin_status_read();
+    (void)mode2_to_mode3.tick(4);
+    check((mode2_to_mode3.read_status(mode2_context) & 3U) == 2U,
+          "STAT mode 2-to-3 transition reads latch the pre-transition mode");
+    const auto post_mode2_context = mode2_to_mode3.begin_status_read();
+    (void)mode2_to_mode3.tick(4);
+    check((mode2_to_mode3.read_status(post_mode2_context) & 3U) == 3U,
+          "STAT reads in the M-cycle after mode 2-to-3 see mode 3");
+
+    steamgb::Ppu mode0_to_mode2;
+    (void)mode0_to_mode2.tick(4);
+    (void)mode0_to_mode2.tick(80);  // Mode 3 begins.
+    (void)mode0_to_mode2.tick(172); // Mode 0 begins at dot 252.
+    (void)mode0_to_mode2.tick(200); // Dot 452, four dots before line end.
+    const auto mode0_context = mode0_to_mode2.begin_status_read();
+    (void)mode0_to_mode2.tick(4);
+    check((mode0_to_mode2.read_status(mode0_context) & 7U) == 0U,
+          "STAT mode 0-to-2 keeps the falling coincidence result POST");
+    check((mode0_to_mode2.read_register(0xFF41) & 7U) == 2U,
+          "live STAT has POST mode and coincidence after the line edge");
+    check(mode0_to_mode2.read_register(0xFF44) == 1U,
+          "LY reads have no STAT mode-bit PRE window");
+
+    steamgb::Ppu coincidence_turns_on;
+    (void)coincidence_turns_on.write_register(0xFF40, 0);
+    (void)coincidence_turns_on.write_register(0xFF45, 1);
+    (void)coincidence_turns_on.write_register(0xFF40, 0x80);
+    (void)coincidence_turns_on.tick(80);
+    (void)coincidence_turns_on.tick(172);
+    (void)coincidence_turns_on.tick(200);
+    const auto coincidence_context =
+        coincidence_turns_on.begin_status_read();
+    (void)coincidence_turns_on.tick(4);
+    check((coincidence_turns_on.read_status(coincidence_context) & 7U) == 0U,
+          "STAT read keeps rising coincidence PRE on the LY boundary");
+    check((coincidence_turns_on.read_register(0xFF41) & 7U) == 6U,
+          "live STAT exposes the new LY/LYC match after the edge");
+
+    steamgb::Ppu mode3_to_mode0_final_dot;
+    (void)mode3_to_mode0_final_dot.tick(4);
+    (void)mode3_to_mode0_final_dot.tick(80);
+    (void)mode3_to_mode0_final_dot.tick(168); // Dot 248; WODU is +3.556 dots.
+    const auto final_dot_context =
+        mode3_to_mode0_final_dot.begin_status_read();
+    (void)mode3_to_mode0_final_dot.tick(4);
+    check((mode3_to_mode0_final_dot.read_status(final_dot_context) & 3U) == 3U,
+          "mode 3-to-0 on the sample dot reads PRE");
+
+    steamgb::Ppu mode3_to_mode0_t3;
+    (void)mode3_to_mode0_t3.tick(4);
+    (void)mode3_to_mode0_t3.tick(80);
+    (void)mode3_to_mode0_t3.tick(169); // Dot 249; WODU is +2.556 dots.
+    const auto t3_context = mode3_to_mode0_t3.begin_status_read();
+    (void)mode3_to_mode0_t3.tick(4);
+    check((mode3_to_mode0_t3.read_status(t3_context) & 3U) == 0U,
+          "mode 3-to-0 WODU at T3+2.556 dots reads POST");
+
+    steamgb::Ppu mode3_to_mode0_t2;
+    (void)mode3_to_mode0_t2.tick(4);
+    (void)mode3_to_mode0_t2.tick(80);
+    (void)mode3_to_mode0_t2.tick(170); // Dot 250; WODU is +1.556 dots.
+    const auto t2_context = mode3_to_mode0_t2.begin_status_read();
+    (void)mode3_to_mode0_t2.tick(4);
+    check((mode3_to_mode0_t2.read_status(t2_context) & 3U) == 0U,
+          "mode 3-to-0 WODU at T2+1.556 dots reads POST");
+}
+
+void test_lcd_on_cpu_write_phase() {
+    steamgb::Ppu ppu;
+    (void)ppu.write_register(0xFF40, 0);
+    (void)ppu.tick(3); // Bus reaches the T4F LCDC write callback while off.
+    (void)ppu.cpu_write_register(0xFF40, 0x80);
+    (void)ppu.tick(1); // Finish the four-T-cycle CPU write M-cycle.
+    (void)ppu.tick(75);
+    check((ppu.read_register(0xFF41) & 3U) == 0U,
+          "CPU-phase LCD-on remains in mode 0 before dot 80");
+    (void)ppu.tick(1);
+    check((ppu.read_register(0xFF41) & 3U) == 3U,
+          "CPU-phase LCD-on reaches mode 3 at dot 80");
+    (void)ppu.tick(171);
+    check((ppu.read_register(0xFF41) & 3U) == 3U,
+          "CPU-phase LCD-on remains in mode 3 through dot 251");
+    (void)ppu.tick(1);
+    check((ppu.read_register(0xFF41) & 3U) == 0U,
+          "CPU-phase LCD-on reaches mode 0 at dot 252");
+    (void)ppu.tick(203);
+    check(ppu.read_register(0xFF44) == 0U,
+          "CPU-phase first line has not advanced LY before dot 455");
+    (void)ppu.tick(1);
+    check(ppu.read_register(0xFF44) == 1U,
+          "CPU-phase LCD-on first line ends at the 456-dot boundary");
+}
+
+void test_oam_lock_at_visible_line_boundary() {
+    steamgb::Ppu visible_line;
+    (void)visible_line.write_register(0xFF40, 0);
+    visible_line.cpu_write_oam(0xFE00, 0x5A);
+    (void)visible_line.write_register(0xFF40, 0x80);
+    (void)visible_line.tick(78);  // Dot 80, Mode 3.
+    (void)visible_line.tick(172); // Dot 252, Mode 0.
+    (void)visible_line.tick(203); // Dot 455, LY and STAT still line 0/Mode 0.
+    check(visible_line.ly() == 0U && visible_line.mode() == 0U,
+          "OAM lock lookahead leaves LY and STAT mode unchanged at dot 455");
+    check(visible_line.cpu_read_oam(0xFE00) == 0xFFU,
+          "OAM locks on the T3R sample before visible-line Mode 2");
+    visible_line.cpu_write_oam(0xFE00, 0xA5);
+    (void)visible_line.tick(1);
+    check(visible_line.ly() == 1U && visible_line.mode() == 2U,
+          "the regular LY/STAT Mode-2 edge remains at dot 456");
+    (void)visible_line.write_register(0xFF40, 0);
+    check(visible_line.cpu_read_oam(0xFE00) == 0xA5U,
+          "T3R read lookahead does not move the T4F OAM write lock");
+
+    steamgb::Ppu vblank_line;
+    vblank_line.cpu_write_oam(0xFE00, 0x33);
+    (void)vblank_line.tick(4);
+    (void)vblank_line.tick(143U * 456U + 455U);
+    check(vblank_line.ly() == 143U && vblank_line.mode() == 0U,
+          "VBlank-boundary control reaches LY 143 dot 455");
+    check(vblank_line.cpu_read_oam(0xFE00) == 0x33U,
+          "OAM remains accessible before the incoming VBlank line");
 }
 
 void test_scx_hblank_timing(steamgb::MemoryBus& bus) {
@@ -282,6 +410,10 @@ void test_obj_mode3_penalties(steamgb::Cartridge& cartridge) {
     bus.write8(0xFE01, 8);
     bus.write8(0xFE04, 16);
     bus.write8(0xFE05, 10);
+    bus.write8(0xFE08, 16);
+    bus.write8(0xFE09, 0);
+    bus.write8(0xFE0C, 16);
+    bus.write8(0xFE0D, 0);
     bus.write8(0xFF40, 0x93); // LCD, objects, unsigned tiles, BG.
 
     bus.tick(77);
@@ -290,12 +422,42 @@ void test_obj_mode3_penalties(steamgb::Cartridge& cartridge) {
     bus.tick(1);
     check((bus.read8(0xFF41) & 3U) == 3U,
           "OBJ penalty begins after OAM search");
-    bus.tick(188);
+    bus.tick(205);
     check((bus.read8(0xFF41) & 3U) == 3U,
-          "same-tile OBJ fetches pay one wait plus each fetch cost");
+          "same-tile sprites share fetch alignment; X=0 pays it once");
     bus.tick(1);
     check((bus.read8(0xFF41) & 3U) == 0U,
-          "two same-tile objects add 17 dots to mode 3");
+          "two sprite groups extend mode 3 by 34 dots total");
+}
+
+void test_oam_mode2_to_mode3_write_window() {
+    const auto attempted_write = [](std::uint16_t start_dot, bool with_context) {
+        steamgb::Ppu ppu;
+        ppu.cpu_write_oam(0xFE00, 0x11); // Initialize in post-boot mode 1.
+        (void)ppu.tick(4);               // Mode 2, dot 0.
+        (void)ppu.tick(start_dot);
+        const auto context = ppu.begin_cpu_oam_write();
+        (void)ppu.tick(3); // MemoryBus reaches its T4F write-strobe event.
+        if (with_context) {
+            ppu.cpu_write_oam(0xFE00, 0xA5, context);
+        } else {
+            ppu.cpu_write_oam(0xFE00, 0xA5);
+        }
+        (void)ppu.tick(1);
+        (void)ppu.write_register(0xFF40, 0);
+        return ppu.cpu_read_oam(0xFE00);
+    };
+
+    check(attempted_write(76, true) == 0x11,
+          "OAM writes before the mode-edge strobe overlap stay blocked");
+    check(attempted_write(77, true) == 0xA5,
+          "OAM write strobe overlapping the mode-edge permit lands");
+    check(attempted_write(78, true) == 0xA5,
+          "OAM write strobe spanning the mode-edge permit lands");
+    check(attempted_write(79, true) == 0x11,
+          "OAM writes after the mode-edge permit stay blocked");
+    check(attempted_write(77, false) == 0x11,
+          "ordinary OAM writes retain mode locks without strobe context");
 }
 
 void test_apu_bus(steamgb::MemoryBus& bus) {
@@ -352,11 +514,15 @@ int main() {
     test_apu_bus(apu_bus);
     steamgb::MemoryBus bus(cartridge);
     test_modes_and_access(bus);
+    test_stat_read_windows();
+    test_lcd_on_cpu_write_phase();
+    test_oam_lock_at_visible_line_boundary();
     test_scx_hblank_timing(bus);
     test_stat_and_vblank(bus);
     test_rendering(bus);
     test_window_and_sprite_rendering(bus);
     test_obj_mode3_penalties(cartridge);
+    test_oam_mode2_to_mode3_write_window();
     test_dma(bus);
     return failures == 0 ? 0 : 1;
 }
