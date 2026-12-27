@@ -58,6 +58,9 @@ public:
     /// CPU time spent waiting during the most recent tick, e.g. for CGB DMA.
     [[nodiscard]] virtual std::uint32_t take_stall_cycles() { return 0; }
     virtual void set_cpu_halted(bool) {}
+    /// Enabled interrupt lines sampled at the end of T2 in the preceding
+    /// M-cycle, while the running CPU's IF/IE latch was still transparent.
+    [[nodiscard]] virtual std::uint8_t fetch_irq_sample() const noexcept { return 0; }
 };
 
 struct CpuRegisters {
@@ -110,6 +113,7 @@ private:
     bool stopped_{};
     bool locked_{};
     bool halt_bug_{};
+    bool fetch_irq_overlap_{};
     std::uint8_t ime_enable_delay_{};
     std::uint32_t step_cycles_{};
 
@@ -136,7 +140,7 @@ private:
     [[nodiscard]] std::uint16_t pop(CpuBus& bus);
     void execute_cb(CpuBus& bus, std::uint8_t opcode);
     void execute_alu(unsigned operation, std::uint8_t value) noexcept;
-    void service_interrupt(CpuBus& bus, std::uint8_t pending);
+    void service_interrupt(CpuBus& bus, std::uint8_t pending, bool fetch_overlap);
     void finish_instruction() noexcept;
 };
 

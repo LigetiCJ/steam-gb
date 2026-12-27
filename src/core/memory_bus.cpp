@@ -679,6 +679,11 @@ std::uint32_t MemoryBus::take_stall_cycles() {
     return cycles;
 }
 
+std::uint8_t MemoryBus::fetch_irq_sample() const noexcept {
+    // On a DMG M-cycle boundary, the T2 sample is two dots old.
+    return model_ == Model::dmg ? static_cast<std::uint8_t>(irq_pin_history_ >> 16) : 0;
+}
+
 void MemoryBus::set_cpu_halted(bool halted) {
     cpu_halted_ = halted;
 }
@@ -891,6 +896,10 @@ void MemoryBus::tick_cpu_cycle() {
     }
     // OAM DMA takes 160 CPU machine cycles at either CPU speed.
     tick_oam_dma();
+    if (model_ == Model::dmg) {
+        irq_pin_history_ = (irq_pin_history_ << 8U) |
+            (interrupt_enable_ & interrupt_flags_);
+    }
 }
 
 void MemoryBus::tick_base_cycle() {

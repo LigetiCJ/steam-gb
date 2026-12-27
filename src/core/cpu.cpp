@@ -57,6 +57,7 @@ void Cpu::reset_dmg() noexcept {
     stopped_ = false;
     locked_ = false;
     halt_bug_ = false;
+    fetch_irq_overlap_ = false;
     ime_enable_delay_ = 0;
     step_cycles_ = 0;
 }
@@ -75,6 +76,7 @@ void Cpu::reset_cgb() noexcept {
     stopped_ = false;
     locked_ = false;
     halt_bug_ = false;
+    fetch_irq_overlap_ = false;
     ime_enable_delay_ = 0;
     step_cycles_ = 0;
 }
@@ -98,6 +100,7 @@ void Cpu::reset_cgb_compatibility(std::uint8_t initial_b) noexcept {
     stopped_ = false;
     locked_ = false;
     halt_bug_ = false;
+    fetch_irq_overlap_ = false;
     ime_enable_delay_ = 0;
     step_cycles_ = 0;
 }
@@ -112,6 +115,10 @@ std::uint32_t Cpu::step(CpuBus& bus) {
     const auto pending = static_cast<std::uint8_t>(
         bus.read8(kIe) & bus.read8(kIf) & kInterruptMask
     );
+    const bool fetch_overlap =
+        fetch_irq_overlap_ && pending != 0 &&
+        (bus.fetch_irq_sample() & pending) != 0;
+    fetch_irq_overlap_ = false;
     if (halted_) {
         if (pending == 0) {
             cycle(bus);
@@ -120,7 +127,7 @@ std::uint32_t Cpu::step(CpuBus& bus) {
         halted_ = false;
     }
     if (ime_ && pending != 0) {
-        service_interrupt(bus, pending);
+        service_interrupt(bus, pending, fetch_overlap);
         return step_cycles_;
     }
 
@@ -447,6 +454,12 @@ std::uint32_t Cpu::step(CpuBus& bus) {
     }
 
     registers_.f &= 0xF0U;
+    // A running single-M-cycle instruction can overlap the fetch that
+    // triggers dispatch. HALT releases through its own capture path. Leave
+    // multi-cycle instructions on the existing path until their terminal
+    // bus phases are modeled.
+    // https://ajoneil.github.io/dmg-timing-spec/interrupt-dispatch.html
+    fetch_irq_overlap_ = ime_ && !halted_ && step_cycles_ == 4;
     finish_instruction();
     return step_cycles_;
 }
@@ -723,7 +736,7 @@ void Cpu::execute_alu(unsigned operation, std::uint8_t value) noexcept {
     }
 }
 
-void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending) {
+void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending, bool fetch_overlap) {
     // EI takes effect after the following instruction. If that instruction is
     // HALT with an interrupt already pending, HALT sets the halt bug while the
     // delayed EI enables IME at instruction completion. The interrupt then
@@ -757,7 +770,9 @@ void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending) {
         write_bus_with_idu(
             bus, registers_.sp, static_cast<std::uint8_t>(registers_.pc),
             second_decrement);
-        cycle(bus);
+        if (!fetch_overlap) {
+            cycle(bus);
+        }
         registers_.pc = 0;
         return;
     }
@@ -774,7 +789,11 @@ void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending) {
     write_bus_with_idu(
         bus, registers_.sp, static_cast<std::uint8_t>(registers_.pc),
         second_decrement);
-    cycle(bus);
+    // With an overlapped trigger, the next instruction's ordinary opcode
+    // read accounts for the vector-fetch M-cycle.
+    if (!fetch_overlap) {
+        cycle(bus);
+    }
     registers_.pc = static_cast<std::uint16_t>(0x0040U + index * 8U);
 }
 

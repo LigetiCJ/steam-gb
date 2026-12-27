@@ -645,12 +645,23 @@ bool Ppu::cpu_oam_read_locked() const noexcept {
 
 std::uint8_t Ppu::update_stat_line() noexcept {
     const auto stat = stat_value();
+    // The DMG Mode 2 IRQ leg is the four-dot RUTU line-end pulse, gated
+    // against VBlank. RUTU rises around T2, two dots before the integer
+    // LY/STAT boundary used by this core. On exit from VBlank, only the
+    // portion of that pulse after Mode 1 clears can request Mode 2.
+    // https://ajoneil.github.io/dmg-timing-spec/stat-interrupts.html
+    const auto current_mode = mode();
+    const bool mode2_irq = model_ == Model::dmg
+        ? ((current_mode == kStatMode2 && dot_ < 2) ||
+           (current_mode == kStatMode0 && ly_ + 1U < kHeight &&
+            dot_ >= kDotsPerLine - 2U))
+        : current_mode == kStatMode2;
     // All enabled STAT sources share one wired-OR line. Keep the previous
     // level across mode/source changes so overlapping sources block a new
     // interrupt until every enabled condition has gone inactive.
-    const bool line = (((stat & 0x08U) != 0) && mode() == kStatMode0) ||
-                      (((stat & 0x10U) != 0) && mode() == kStatMode1) ||
-                      (((stat & 0x20U) != 0) && mode() == kStatMode2) ||
+    const bool line = (((stat & 0x08U) != 0) && current_mode == kStatMode0) ||
+                      (((stat & 0x10U) != 0) && current_mode == kStatMode1) ||
+                      (((stat & 0x20U) != 0) && mode2_irq) ||
                       (((stat & 0x40U) != 0) && (stat & 0x04U) != 0);
     const bool rising = line && !stat_line_;
     stat_line_ = line;

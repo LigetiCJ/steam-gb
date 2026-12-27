@@ -298,6 +298,62 @@ void test_stat_and_vblank(steamgb::MemoryBus& bus) {
     check(!bus.consume_frame_ready(), "frame-ready flag is consumed once");
 }
 
+void test_dmg_mode2_interrupt_pulse(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge);
+    bus.tick(4U + 453U);
+    bus.write8(0xFF41, 0x20);
+    bus.write8(0xFF0F, 0);
+    check((bus.read8(0xFF0F) & 2U) == 0, "Mode 2 IRQ is clear before RUTU");
+    bus.tick(1);
+    check((bus.read8(0xFF0F) & 2U) != 0, "RUTU raises the Mode 2 IRQ");
+    check(bus.read8(0xFF44) == 0 && (bus.read8(0xFF41) & 3U) == 0U,
+          "the Mode 2 IRQ leads readable LY and STAT");
+    bus.write8(0xFF0F, 0);
+    bus.tick(2);
+    check(bus.read8(0xFF44) == 1 && (bus.read8(0xFF41) & 3U) == 2U &&
+              (bus.read8(0xFF0F) & 2U) == 0,
+          "the visible Mode 2 transition does not request a second IRQ");
+    bus.tick(2);
+    bus.write8(0xFF41, 0);
+    bus.write8(0xFF41, 0x20);
+    check((bus.read8(0xFF0F) & 2U) == 0,
+          "the four-dot Mode 2 IRQ pulse ends before the OAM scan does");
+}
+
+void test_dmg_mode2_interrupt_dispatch(steamgb::Cartridge& cartridge) {
+    const auto dispatch_cycles = [&](std::uint32_t start_dot, bool halt) {
+        steamgb::MemoryBus bus(cartridge);
+        steamgb::Cpu cpu;
+        cpu.reset_dmg();
+        cpu.registers().pc = 0xFF80;
+        bus.write8(0xFF80, 0xFB); // EI.
+        bus.write8(0xFF81, 0x00); // NOP.
+        bus.write8(0xFF82, halt ? 0x76 : 0x00);
+        bus.write8(0xFF83, 0x00);
+        bus.tick(4U + start_dot);
+        bus.write8(0xFF0F, 0);
+        bus.write8(0xFFFF, 0x02);
+        bus.write8(0xFF41, 0x20);
+        for (int instruction = 0; instruction < 4; ++instruction) {
+            (void)cpu.step(bus);
+        }
+        const auto interrupted_pc = cpu.registers().pc;
+        const auto duration = cpu.step(bus);
+        check(cpu.registers().pc == 0x0048 && cpu.registers().sp == 0xFFFC &&
+                  bus.read8(0xFFFC) == (interrupted_pc & 0xFFU) &&
+                  bus.read8(0xFFFD) == (interrupted_pc >> 8U),
+              "Mode 2 dispatch still pushes the interrupted PC and selects STAT");
+        return duration;
+    };
+
+    check(dispatch_cycles(440, false) == 16,
+          "running CPU overlaps vector fetch when IF arrives by T2");
+    check(dispatch_cycles(439, false) == 20,
+          "running CPU misses the overlap when IF arrives after T2");
+    check(dispatch_cycles(440, true) == 20,
+          "HALT wake does not overlap with a running instruction's fetch");
+}
+
 void test_mode1_stat_source_can_be_enabled_during_vblank(steamgb::Cartridge& cartridge) {
     steamgb::MemoryBus bus(cartridge);
     bus.write8(0xFF0F, 0);
@@ -577,6 +633,8 @@ int main() {
     test_oam_lock_at_visible_line_boundary();
     test_scx_hblank_timing(bus);
     test_stat_and_vblank(bus);
+    test_dmg_mode2_interrupt_pulse(cartridge);
+    test_dmg_mode2_interrupt_dispatch(cartridge);
     test_rendering(bus);
     test_dmg_palette_changes_during_pixel_output();
     test_window_and_sprite_rendering(bus);

@@ -76,6 +76,7 @@ public:
     [[nodiscard]] bool double_speed() const noexcept { return double_speed_; }
     [[nodiscard]] std::uint32_t take_stall_cycles() override;
     void set_cpu_halted(bool halted) override;
+    [[nodiscard]] std::uint8_t fetch_irq_sample() const noexcept override;
     void idu16(std::uint16_t address) override;
     [[nodiscard]] std::uint8_t read8_with_idu(
         std::uint16_t address, std::uint16_t idu_address) override;
@@ -111,6 +112,7 @@ private:
     std::array<std::uint8_t, 0x7F> hram_{};
     std::uint8_t interrupt_flags_{};
     std::uint8_t interrupt_enable_{};
+    std::uint32_t irq_pin_history_{};
     std::uint8_t joypad_select_{0x00};
     std::uint8_t joypad_buttons_{0xFF};
     std::uint16_t divider_counter_{};
