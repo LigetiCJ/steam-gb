@@ -472,6 +472,31 @@ void test_dmg_background_gate_during_pixel_output() {
           "LCDC.0 changes the background after the one-column output overlap");
 }
 
+void test_dmg_background_fetch_stages() {
+    steamgb::Ppu ppu;
+    ppu.cpu_write_vram(0x8000, 0xFF); // Tile 0, row 0: low bitplane.
+    ppu.cpu_write_vram(0x8003, 0xFF); // Tile 0, row 1: high bitplane.
+    ppu.cpu_write_vram(0x8012, 0xFF); // Tile 1, row 1: low bitplane.
+    ppu.cpu_write_vram(0x9C22, 1);    // High map, row 1, column 2.
+    ppu.cpu_write_oam(0xFE00, 16);
+    ppu.cpu_write_oam(0xFE01, 1);      // Offscreen-left OBJ with a 10-dot stall.
+    ppu.cpu_write_oam(0xFE02, 2);      // The OBJ is transparent.
+    (void)ppu.write_register(0xFF40, 0x93);
+    (void)ppu.write_register(0xFF47, 0xE4);
+    (void)ppu.tick(4 + 90);            // Between the first tile's bitplane reads.
+    (void)ppu.write_register(0xFF42, 9);
+    (void)ppu.tick(10);                // Past the unstalled second map read at 95.
+    (void)ppu.write_register(0xFF40, 0x9B);
+    (void)ppu.write_register(0xFF43, 15); // Select the next coarse column; fine X is already set.
+    (void)ppu.tick(144U * 456U - 100U);
+
+    const auto frame = ppu.frame_rgba();
+    check(frame[0] == 0 && frame[7U * 4U] == 0,
+          "a mid-fetch SCY write mixes rows from separate BG bitplane reads");
+    check(frame[8U * 4U] == 170 && frame[15U * 4U] == 170,
+          "the OBJ-delayed BG map read sees live LCDC, coarse SCX and coarse SCY");
+}
+
 void test_window_and_sprite_rendering(steamgb::MemoryBus& bus) {
     bus.write8(0xFF40, 0);
     bus.write8(0x8000, 0x00); // BG tile 0 is color 0.
@@ -649,6 +674,7 @@ int main() {
     test_dmg_mode2_interrupt_dispatch(cartridge);
     test_rendering(bus);
     test_dmg_palette_changes_during_pixel_output();
+    test_dmg_background_fetch_stages();
     test_dmg_background_gate_during_pixel_output();
     test_window_and_sprite_rendering(bus);
     test_obj_mode3_penalties(cartridge);

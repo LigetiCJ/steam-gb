@@ -20,6 +20,22 @@ constexpr std::array<std::uint8_t, 8> kDmgBootRegisteredMark{
 // https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/pixel-clock.html
 constexpr std::uint16_t kDmgOutputDelay = 15;
 
+// The six-dot startup fetch feeds the offscreen pixels. The second fetch
+// begins about 4.5 dots after the coarse Mode 3 boundary. In the dot model
+// the read stage includes the write-phase offset: the CPU supplies writes
+// at T4F, after the real CUPA latch has already seen the new bus value.
+// https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/startup-fine-scroll.html
+constexpr std::uint16_t kDmgFirstVisibleTileReadDelay = 7;
+
+std::size_t tile_row_offset(
+    std::uint8_t tile, bool unsigned_tiles, std::uint8_t row
+) noexcept {
+    const auto tile_offset = unsigned_tiles
+        ? tile * 16
+        : 0x1000 + static_cast<std::int8_t>(tile) * 16;
+    return static_cast<std::size_t>(tile_offset) + row * 2U;
+}
+
 struct Sprite {
     int x{};
     int y{};
@@ -454,9 +470,20 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
                 dmg_obj_stall_.fill(0);
                 dmg_output_dot_ = kMode2Dots + kDmgOutputDelay + fine_scroll;
             }
+            if (model_ == Model::dmg) {
+                dmg_bg_fetch_.obj_stall.fill(0);
+                dmg_bg_fetch_.column = 0;
+                dmg_bg_fetch_.fine_scroll = fine_scroll;
+                dmg_bg_fetch_.stage = DmgBgFetch::Stage::map;
+                dmg_bg_fetch_.next_dot = kMode2Dots + kDmgFirstVisibleTileReadDelay;
+            }
             mode3_end_ = static_cast<std::uint16_t>(
                 kMode3End + fine_scroll + mode3_penalty());
             set_mode(kStatMode3, requests);
+        }
+        if (model_ == Model::dmg && mode_ == kStatMode3 &&
+            dot_ == dmg_bg_fetch_.next_dot) {
+            fetch_dmg_bg();
         }
         if (uses_dmg_palettes() && ly_ < kHeight &&
             dmg_output_x_ < kWidth && dot_ == dmg_output_dot_) {
@@ -734,6 +761,14 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
         }
         const auto stall = static_cast<std::uint8_t>(6 + wait_dots);
         penalty += stall;
+        if (model_ == Model::dmg) {
+            // OBJ matching uses the OAM X coordinate, eight columns ahead
+            // of LCD output, while the next BG tile is being fetched.
+            const auto fetch_column = (oam_x + dmg_bg_fetch_.fine_scroll) / 8U;
+            if (fetch_column < dmg_bg_fetch_.obj_stall.size()) {
+                dmg_bg_fetch_.obj_stall[fetch_column] += stall;
+            }
+        }
         if (uses_dmg_palettes()) {
             // A fetch pauses the pixel clock at the object's left edge.
             // Offscreen-left objects delay the first visible column.
@@ -745,6 +780,50 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
         }
     }
     return penalty;
+}
+
+void Ppu::fetch_dmg_bg() noexcept {
+    // The map read and each bitplane have separate address stages. BG_MAP
+    // and coarse SCX only affect the map read; SCY and LCDC.4 are live again
+    // at each bitplane read. Fine SCX only controls the startup discard.
+    // https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/fetcher.html
+    auto& fetch = dmg_bg_fetch_;
+    const auto y = static_cast<std::uint8_t>(ly_ + registers_[2]);
+    if (fetch.stage == DmgBgFetch::Stage::map) {
+        const auto map = (registers_[0] & 0x08U) != 0 ? 0x1C00U : 0x1800U;
+        const auto column = (fetch.column + (registers_[3] >> 3U)) & 31U;
+        fetch.tile = vram_[0][map + (y / 8U) * 32U + column];
+        fetch.stage = DmgBgFetch::Stage::low;
+        fetch.next_dot += 2;
+        return;
+    }
+
+    const auto row = tile_row_offset(fetch.tile, (registers_[0] & 0x10U) != 0, y & 7U);
+    if (fetch.stage == DmgBgFetch::Stage::low) {
+        fetch.low_plane = vram_[0][row];
+        fetch.stage = DmgBgFetch::Stage::high;
+        fetch.next_dot += 2;
+        return;
+    }
+
+    const auto high_plane = vram_[0][row + 1U];
+    const int left = fetch.column * 8 - fetch.fine_scroll;
+    for (int pixel = 0; pixel < 8; ++pixel) {
+        const int x = left + pixel;
+        if (x >= 0 && x < static_cast<int>(kWidth)) {
+            const auto bit = 7 - pixel;
+            fetch.colors[x] = static_cast<std::uint8_t>(
+                ((fetch.low_plane >> bit) & 1U) | (((high_plane >> bit) & 1U) << 1U));
+        }
+    }
+    // Apply the scheduled OBJ delay at the tile boundary: the current
+    // bitplane reads finish before the next map access can resume.
+    fetch.next_dot += 4 + fetch.obj_stall[fetch.column];
+    ++fetch.column;
+    fetch.stage = DmgBgFetch::Stage::map;
+    if (left + 8 >= static_cast<int>(kWidth)) {
+        fetch.next_dot = 0;
+    }
 }
 
 void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
@@ -838,6 +917,11 @@ void Ppu::render_scanline() noexcept {
         if (window_enabled && static_cast<int>(x) >= window_left) {
             use_window = true;
             window_used = true;
+        }
+        if (model_ == Model::dmg && !use_window) {
+            bg_colors[x] = dmg_bg_fetch_.colors[x];
+            set_dmg_pixel(x, bg_colors[x], DmgPalette::bg);
+            continue;
         }
         {
             std::uint8_t pixel_x;
@@ -1006,14 +1090,7 @@ std::uint8_t Ppu::tile_pixel(
     std::uint8_t y,
     std::uint8_t bank
 ) const noexcept {
-    std::size_t tile_offset;
-    if (unsigned_tiles) {
-        tile_offset = static_cast<std::size_t>(tile) * 16U;
-    } else {
-        const auto signed_tile = static_cast<std::int8_t>(tile);
-        tile_offset = static_cast<std::size_t>(0x1000 + signed_tile * 16);
-    }
-    const auto row = tile_offset + static_cast<std::size_t>(y) * 2U;
+    const auto row = tile_row_offset(tile, unsigned_tiles, y);
     const auto bit = static_cast<std::uint8_t>(7U - x);
     return static_cast<std::uint8_t>(
         ((vram_[bank & 1U][row] >> bit) & 1U) |

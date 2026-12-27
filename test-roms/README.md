@@ -71,10 +71,10 @@ permission from the rights holder.
 - Select `--model cgb` to run CGB-only ROMs. Use
   `steamgb-render-rom-frame <rom> breakpoint <output.ppm>` for screenshot
   tests that signal completion with `LD B,B`.
-- Mealybug tests specifically exercise mid-mode-3 effects. This PPU's initial
-  scanline renderer models SCX and OBJ timing penalties and samples monochrome
-  palettes during pixel output. Tile and object fetches still use a scanline
-  snapshot, so effects that depend on the pixel FIFO remain incomplete.
+- Mealybug tests specifically exercise mid-mode-3 effects. The DMG PPU samples
+  background map and bitplane reads at their fetch stages and monochrome
+  palettes at pixel output. Window and sprite composition still use a scanline
+  snapshot, so some mid-line effects remain incomplete.
 - `dmg-acid2` is a useful visual test, but no screenshot comparison is wired
   into CTest yet.
 - Preserve applicable upstream notices if test material is ever redistributed.
@@ -106,8 +106,7 @@ permission from the rights holder.
 - **rtc3test v004:** basic (8/8), range (7/7), and sub-second writes (8/8)
   passed on both DMG and CGB after selecting each screen with joypad input.
 - **Remaining raster differences:** at the Mealybug `LD B,B` breakpoint,
-  5/24 DMG-blob and 1/31 CGB-C reference images match exactly. The four
-  newly exact DMG cases are `m3_bgp_change`, `m3_bgp_change_sprites`,
-  `m3_obp0_change`, and `m3_window_timing`. DMG `m3_lcdc_bg_en_change` is
-  down to four differing pixels. CGB-C `m3_bgp_change` improved from 21,200
-  to 2,437 differing pixels.
+  9/24 DMG-blob and 1/31 CGB-C reference images match exactly. Live DMG
+  background fetches make `m3_lcdc_bg_map_change`, `m3_scx_high_5_bits`,
+  `m3_scy_change`, and `m3_lcdc_tile_sel_change` exact. DMG
+  `m3_lcdc_bg_en_change` still differs by four pixels.
