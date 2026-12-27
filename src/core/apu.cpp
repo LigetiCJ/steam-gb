@@ -68,6 +68,9 @@ std::uint8_t Apu::read(std::uint16_t address) const noexcept {
     const auto offset = static_cast<std::uint8_t>(address - 0xFF10);
     if (offset >= 0x20) {
         if (wave_.enabled) {
+            // The legacy CPU bus samples at the machine-cycle boundary.
+            // timer==2 looks ahead to the channel fetch within this M-cycle;
+            // a phase-aware bus should test the actual fetch T-cycle instead.
             if (wave_.timer != 2) return 0xFF;
             const auto next_position =
                 static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
@@ -94,8 +97,9 @@ void Apu::write(std::uint16_t address, std::uint8_t value) noexcept {
     const auto offset = static_cast<std::uint8_t>(address - 0xFF10);
     if (offset >= 0x20) {
         if (wave_.enabled) {
-            // DMG wave RAM is available to the CPU only on channel 3's sample
-            // fetch cycle. The timer gives us a T-cycle-granularity window.
+            // As in read(), timer==2 looks ahead from the machine-cycle
+            // boundary to the channel fetch. Keep writes on that same
+            // approximate window until the bus exposes a sub-cycle phase.
             if (wave_.timer == 2) {
                 const auto next_position =
                     static_cast<std::uint8_t>((wave_.position + 1U) & 31U);
@@ -122,9 +126,25 @@ void Apu::write(std::uint16_t address, std::uint8_t value) noexcept {
     }
     if (powered_) {
         write_register(offset, value);
-    } else if (offset == 0x10) {
-        // DMG length counters survive master power-off and NR41 remains writable.
-        noise_.length = static_cast<std::uint16_t>(64U - (value & 0x3FU));
+    } else {
+        // On DMG, the four length counters remain writable while the APU is
+        // off. Only the counter changes; e.g. NR11/NR21 duty bits are ignored.
+        switch (offset) {
+        case 0x01:
+            pulse1_.length = static_cast<std::uint16_t>(64U - (value & 0x3FU));
+            break;
+        case 0x06:
+            pulse2_.length = static_cast<std::uint16_t>(64U - (value & 0x3FU));
+            break;
+        case 0x0B:
+            wave_.length = static_cast<std::uint16_t>(256U - value);
+            break;
+        case 0x10:
+            noise_.length = static_cast<std::uint16_t>(64U - (value & 0x3FU));
+            break;
+        default:
+            break;
+        }
     }
 }
 

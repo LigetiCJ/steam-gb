@@ -68,6 +68,10 @@ int main(int argc, char** argv) {
         std::cerr << "Unable to load test ROM: " << error << '\n';
         return 2;
     }
+    if ((cartridge.header().cgb_flag & 0xC0U) == 0xC0U) {
+        std::cerr << "UNSUPPORTED: CGB-only ROM; this runner uses the DMG model.\n";
+        return 4;
+    }
 
     steamgb::MemoryBus bus(cartridge);
     steamgb::Cpu cpu;

@@ -50,6 +50,28 @@ std::filesystem::path make_rom(
     return path;
 }
 
+void add_mbc1_multicart_signature(std::vector<std::uint8_t>& rom) {
+    constexpr std::size_t bank_offset = 0x10U * 0x4000U;
+    constexpr std::uint8_t logo[]{
+        0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B,
+        0x03, 0x73, 0x00, 0x83, 0x00, 0x0C, 0x00, 0x0D,
+        0x00, 0x08, 0x11, 0x1F, 0x88, 0x89, 0x00, 0x0E,
+        0xDC, 0xCC, 0x6E, 0xE6, 0xDD, 0xDD, 0xD9, 0x99,
+        0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC,
+        0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
+    };
+    for (std::size_t i = 0; i < sizeof(logo); ++i) {
+        rom[bank_offset + 0x0104U + i] = logo[i];
+    }
+    std::uint8_t checksum = 0;
+    for (std::size_t address = 0x0134U; address <= 0x014CU; ++address) {
+        checksum = static_cast<std::uint8_t>(
+            checksum - rom[bank_offset + address] - 1U
+        );
+    }
+    rom[bank_offset + 0x014DU] = checksum;
+}
+
 bool load_cartridge(
     const std::filesystem::path& path,
     steamgb::Cartridge& cartridge
@@ -61,6 +83,54 @@ bool load_cartridge(
         return false;
     }
     return true;
+}
+
+void test_mbc1_multicart_banking() {
+    constexpr std::size_t bank_count = 64;
+    std::vector<std::uint8_t> rom(bank_count * 0x4000U, 0);
+    for (std::size_t bank = 0; bank < bank_count; ++bank) {
+        const auto offset = bank * 0x4000U;
+        rom[offset] = static_cast<std::uint8_t>(bank);
+    }
+    rom[0x147] = 0x01;
+    rom[0x148] = 0x05;
+    rom[0x149] = 0x00;
+    add_mbc1_multicart_signature(rom);
+
+    const auto path = std::filesystem::temp_directory_path() /
+        "steamgb-mbc1-multicart-mapper-test.gb";
+    {
+        std::ofstream output(path, std::ios::binary);
+        output.write(
+            reinterpret_cast<const char*>(rom.data()),
+            static_cast<std::streamsize>(rom.size())
+        );
+    }
+
+    steamgb::Cartridge cartridge;
+    if (load_cartridge(path, cartridge)) {
+        check(cartridge.read(0x4000) == 1,
+              "MBC1M starts in ROM bank one");
+
+        cartridge.write(0x4000, 1);
+        cartridge.write(0x6000, 1);
+        check(cartridge.read(0x0000) == 16,
+              "MBC1M mode one maps the upper register to fixed-bank bits 4-5");
+        check(cartridge.read(0x4000) == 17,
+              "MBC1M maps upper bits to bits 4-5 and low bits to bits 0-3");
+
+        cartridge.write(0x2000, 0x10);
+        check(cartridge.read(0x4000) == 16,
+              "MBC1M ignores low-register bit four without zero remapping");
+        cartridge.write(0x2000, 0x00);
+        check(cartridge.read(0x4000) == 17,
+              "MBC1M remaps only an all-zero five-bit bank register to one");
+
+        cartridge.write(0x6000, 0);
+        check(cartridge.read(0x0000) == 0,
+              "MBC1M mode zero keeps the lower ROM window at bank zero");
+    }
+    std::filesystem::remove(path);
 }
 
 void test_mbc2() {
@@ -178,6 +248,7 @@ void test_unsupported_mapper_diagnostic() {
 } // namespace
 
 int main() {
+    test_mbc1_multicart_banking();
     test_mbc2();
     test_mbc5_rom_banking();
     test_mbc5_ram_banks();

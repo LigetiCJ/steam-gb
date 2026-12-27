@@ -57,6 +57,7 @@ private:
     std::uint8_t mbc1_rom_low5_{1};
     std::uint8_t mbc1_bank_high2_{};
     bool mbc1_ram_mode_{};
+    bool mbc1_multicart_{};
     std::uint8_t mbc2_rom_bank_{1};
     std::uint8_t mbc3_rom_bank_{1};
     std::uint8_t mbc3_ram_rtc_select_{};

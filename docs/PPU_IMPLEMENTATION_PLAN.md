@@ -152,65 +152,65 @@ after banked VRAM and CGB timing exist.
 
 ## Register ownership and integration API proposal
 
-### Current project API and mismatches
+### Current project API and remaining timing gaps
 
-- `CpuBus` in `include/steamgb/cpu.hpp` exposes only `read8(address)`,
-  `write8(address, value)`, and `tick(t_cycles)`. `Cpu::cycle()` calls
-  `bus.tick(4)`, so the bus advances in four-T-cycle machine-cycle chunks;
-  there is no dot, sub-cycle memory-access, speed-mode, or frame callback.
-- `MemoryBus` in `include/steamgb/memory_bus.hpp` is `final`, explicitly
-  DMG-only for this purpose, owns private single-bank VRAM and OAM arrays, and
-  currently has no PPU-facing accessors. `src/core/memory_bus.cpp` exposes
-  those arrays to CPU reads/writes in all modes, with no access restrictions.
-- FF40–FF4B currently fall through to generic `io_` storage (initialized to
-  FF), so LCDC/STAT/scroll/window registers have no semantics. FF46 is also
-  only generic storage: no OAM DMA is started. No PPU modes or VBlank/STAT
-  request source exists. `request_interrupt()` is already available for the
-  PPU to request IF bits.
-- CPU bus accesses are currently memory-operation-level calls with timing
-  advanced around them; this is not a per-dot interconnect. Double speed is
-  not represented, so the current `tick(4)` cannot by itself define CGB
-  double-speed LCD timing.
+- `CpuBus` in `include/steamgb/cpu.hpp` exposes `read8(address)`,
+  `write8(address, value)`, and `tick(t_cycles)`. CPU bus reads and writes are
+  issued at the start of a machine-cycle operation, then `Cpu::cycle()` calls
+  `bus.tick(4)`. `MemoryBus::tick()` advances the PPU one dot per T-cycle, but
+  the CPU cannot currently sample a bus event at a selected T-cycle within that
+  four-cycle interval. There is no CGB speed-mode contract.
+- Bus sample phases are address-domain specific. The
+  [DMG timing specification's PPU-register read analysis](https://ajoneil.github.io/dmg-timing-spec/registers/reads.html)
+  places FF40–FF4B CPU capture at the end of T4 (`data_phase`); its
+  [write analysis](https://ajoneil.github.io/dmg-timing-spec/registers/writes.html)
+  describes the PPU-register write strobe across T3–T4. Separate
+  [DMG-CPU B logic-analyzer measurements](https://iceboy.a-singer.de/doc/mem_patterns.html)
+  place external-bus read sampling at T3R and writes from T2R through T4F.
+  A single generic read/write phase cannot accurately model all of these paths.
+- `MemoryBus` owns a `Ppu`, `Apu`, DMG serial port, timer, OAM-DMA state, WRAM,
+  HRAM, IF, and IE. `Ppu` owns the single 8 KiB VRAM bank and OAM; CPU video
+  accesses are gated by PPU mode. The current bus and video implementation are
+  DMG-only: there is no banked WRAM/VRAM, CGB palette/attribute path, or HDMA.
+- FF40–FF45 and FF47–FF4B are delegated to the PPU, FF46 starts bus-managed
+  OAM DMA, FF10–FF3F are delegated to the APU, and FF01–FF02 are delegated to
+  the serial port. IF/IE and timer state remain bus-owned.
+- The CPU-to-PPU connection is integrated but not a per-dot CPU interconnect.
+  Register/memory accesses around LCD mode transitions can land on a different
+  side of a PPU edge than real hardware. The Mooneye LCD-on/HBlank timing
+  failures are a concrete regression target for a shared sub-M-cycle event
+  scheduler, not a reason to add a guessed timing offset.
 
-### Proposed ownership and call path
+### Current ownership and follow-up
 
-Add a `Ppu` (or `VideoUnit`) owned by `MemoryBus`. Keep `MemoryBus` as the
-CPU-visible address decoder and sole arbiter: it delegates LCD registers
-FF40–FF45 and FF47–FF4B, plus future CGB video registers, to the PPU. Route
-FF46 to a bus-owned DMA controller (or equivalent bus logic), which coordinates
-with PPU OAM storage. Route 8000–9FFF / FE00–FE9F through CPU-access methods
-that check PPU locks. Prefer moving VRAM/OAM storage into the PPU so there is
-one owner; expose narrow PPU-internal read/write methods for rendering and DMA
-that bypass CPU locks. Keep IF storage in `MemoryBus`; PPU raises VBlank/STAT
-requests through a callback or returned interrupt-request bits, not by owning
-a second IF register.
+The core follows the proposed ownership boundary: `MemoryBus` owns `Ppu` and
+decodes CPU-visible addresses, while `Ppu` owns its DMG VRAM, OAM, LCD
+registers, and frame buffers. The existing API in
+`include/steamgb/ppu.hpp` includes register access, CPU VRAM/OAM access gates,
+DMA OAM writes, per-T-cycle `tick()`, and completed-frame access. `MemoryBus`
+routes PPU interrupt requests into its IF register and coordinates FF46 OAM DMA.
 
-Suggested conceptual API (names may follow local style):
+The boundary should remain narrow as timing accuracy improves:
 
 ```cpp
 class Ppu {
 public:
-    std::uint8_t read_register(std::uint16_t address) const;
-    void write_register(std::uint16_t address, std::uint8_t value);
-    std::uint8_t cpu_read_vram(std::uint16_t address) const;
-    void cpu_write_vram(std::uint16_t address, std::uint8_t value);
-    std::uint8_t cpu_read_oam(std::uint16_t address) const;
-    void cpu_write_oam(std::uint16_t address, std::uint8_t value);
-    InterruptRequests tick(std::uint32_t t_cycles);
-    const Frame& completed_frame() const;
+    std::uint8_t read_register(std::uint16_t address) const noexcept;
+    std::uint8_t write_register(std::uint16_t address, std::uint8_t value) noexcept;
+    std::uint8_t cpu_read_vram(std::uint16_t address) const noexcept;
+    void cpu_write_vram(std::uint16_t address, std::uint8_t value) noexcept;
+    std::uint8_t cpu_read_oam(std::uint16_t address) const noexcept;
+    void cpu_write_oam(std::uint16_t address, std::uint8_t value) noexcept;
+    std::uint8_t tick(std::uint32_t t_cycles) noexcept;
 };
 ```
 
-The sketch is a proposal, not an existing API. Route returned requests through
-`MemoryBus::request_interrupt()`. Let the bus/DMA engine call privileged PPU
-OAM writes. If exact CPU/PPU bus races become necessary, replace the coarse
-`tick(t_cycles)` interaction with a shared dot scheduler or smaller clock
-events rather than leaking direct array access to the CPU.
-
-Use PPU-owned video registers as the source of truth; remove their generic
-`io_` duplicate semantics. `MemoryBus` continues to own IF/IE, timer, joypad,
-cartridge and WRAM. CGB banking is a later extension of this boundary and
-must also account for VBK and palette data-port mode-3 locks.
+`write_register()` and `tick()` return IF request bits; the bus passes those to
+`MemoryBus::request_interrupt()`. Keep OAM-DMA privileged writes inside the
+PPU boundary. For exact CPU/PPU races, replace or refine the coarse four-T-cycle
+CPU bus access phase with shared sub-M-cycle events rather than exposing OAM or
+VRAM arrays to the CPU. Native CGB support will need bank-aware PPU accessors
+and palette-port mode-3 locks while preserving this ownership split.
 
 ## Frame output contract and determinism
 

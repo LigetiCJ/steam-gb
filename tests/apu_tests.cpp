@@ -162,6 +162,68 @@ void test_length_state_while_powered_off() {
           "preserved pulse length expires after its remaining length clocks");
 }
 
+void test_power_off_preserves_pulse2_and_wave_lengths() {
+    const auto check_preserved_length = [](
+        std::uint16_t length_register,
+        std::uint8_t length_value,
+        std::uint16_t dac_register,
+        std::uint8_t dac_value,
+        std::uint16_t control_register,
+        std::uint8_t status_mask,
+        std::uint16_t length
+    ) {
+        steamgb::Apu apu;
+        power_on(apu);
+        apu.write(length_register, length_value);
+        apu.write(dac_register, dac_value);
+        apu.write(control_register, 0xC0);
+        apu.write(0xFF26, 0x00);
+        apu.tick(1'048'576); // DIV-APU phase advances; lengths do not clock.
+        power_on(apu);
+        apu.write(dac_register, dac_value);
+        apu.write(control_register, 0xC0);
+
+        apu.tick(static_cast<std::uint32_t>(length - 1U) * 16'384U);
+        check((apu.read(0xFF26) & status_mask) != 0,
+              "pulse 2/wave preserved length remains active through its last count");
+        apu.tick(16'384);
+        check((apu.read(0xFF26) & status_mask) == 0,
+              "pulse 2/wave preserved length expires on its final count");
+    };
+
+    check_preserved_length(0xFF16, 0x1E, 0xFF17, 0x08, 0xFF19, 0x02, 34);
+    check_preserved_length(0xFF1B, 0xBC, 0xFF1A, 0x80, 0xFF1E, 0x04, 68);
+}
+
+void test_length_register_writes_while_powered_off() {
+    const auto check_off_write = [](
+        std::uint16_t length_register,
+        std::uint8_t one_count_value,
+        std::uint16_t dac_register,
+        std::uint8_t dac_value,
+        std::uint16_t control_register,
+        std::uint8_t status_mask
+    ) {
+        steamgb::Apu apu;
+        apu.write(length_register, one_count_value);
+        check(apu.read(0xFF26) == 0x70,
+              "length writes while off do not power on the APU");
+        power_on(apu);
+        apu.write(dac_register, dac_value);
+        apu.write(control_register, 0xC0);
+        check((apu.read(0xFF26) & status_mask) != 0,
+              "off-state length write is retained through trigger");
+        apu.tick(8'192);
+        check((apu.read(0xFF26) & status_mask) == 0,
+              "off-state one-count length expires at the first length clock");
+    };
+
+    check_off_write(0xFF11, 0x3F, 0xFF12, 0x08, 0xFF14, 0x01);
+    check_off_write(0xFF16, 0x3F, 0xFF17, 0x08, 0xFF19, 0x02);
+    check_off_write(0xFF1B, 0xFF, 0xFF1A, 0x80, 0xFF1E, 0x04);
+    check_off_write(0xFF20, 0x3F, 0xFF21, 0x08, 0xFF23, 0x08);
+}
+
 void test_active_wave_ram_access_and_corruption() {
     steamgb::Apu apu;
     power_on(apu);
@@ -252,6 +314,8 @@ int main() {
     test_length_enable_extra_clock();
     test_frame_sequencer_phase_after_power_on();
     test_length_state_while_powered_off();
+    test_power_off_preserves_pulse2_and_wave_lengths();
+    test_length_register_writes_while_powered_off();
     test_active_wave_ram_access_and_corruption();
     test_pulse_sweep();
     test_deterministic_samples_and_power_off();

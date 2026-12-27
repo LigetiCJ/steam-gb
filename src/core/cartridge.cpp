@@ -11,6 +11,15 @@ constexpr std::size_t kRamBankSize = 0x2000;
 constexpr std::size_t kHeaderMinimumSize = 0x150;
 constexpr std::size_t kMaximumSupportedRomSize = 8U * 1024U * 1024U;
 constexpr std::uint32_t kRtcCyclesPerSecond = 4'194'304;
+constexpr std::array<std::uint8_t, 48> kNintendoLogo{
+    0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B,
+    0x03, 0x73, 0x00, 0x83, 0x00, 0x0C, 0x00, 0x0D,
+    0x00, 0x08, 0x11, 0x1F, 0x88, 0x89, 0x00, 0x0E,
+    0xDC, 0xCC, 0x6E, 0xE6, 0xDD, 0xDD, 0xD9, 0x99,
+    0xBB, 0xBB, 0x67, 0x63, 0x6E, 0x0E, 0xEC, 0xCC,
+    0xDD, 0xDC, 0x99, 0x9F, 0xBB, 0xB9, 0x33, 0x3E,
+};
+constexpr std::size_t kMbc1MulticartHeaderBank = 0x10;
 
 std::size_t declared_rom_size(std::uint8_t code) {
     if (code <= 0x08) {
@@ -160,6 +169,29 @@ bool verify_header_checksum(const std::vector<std::uint8_t>& rom) {
     return checksum == rom[0x14D];
 }
 
+bool has_mbc1_multicart_header(const std::vector<std::uint8_t>& rom) {
+    const auto header_offset =
+        kMbc1MulticartHeaderBank * kRomBankSize;
+    constexpr std::size_t logo_address = 0x0104;
+    constexpr std::size_t checksum_address = 0x014D;
+    if (rom.size() < header_offset + checksum_address + 1U) {
+        return false;
+    }
+    for (std::size_t i = 0; i < kNintendoLogo.size(); ++i) {
+        if (rom[header_offset + logo_address + i] != kNintendoLogo[i]) {
+            return false;
+        }
+    }
+
+    std::uint8_t checksum = 0;
+    for (std::size_t address = 0x0134; address <= 0x014C; ++address) {
+        checksum = static_cast<std::uint8_t>(
+            checksum - rom[header_offset + address] - 1U
+        );
+    }
+    return checksum == rom[header_offset + checksum_address];
+}
+
 } // namespace
 
 bool Cartridge::load(
@@ -260,6 +292,10 @@ bool Cartridge::load(
     loaded.header_ = std::move(header);
     loaded.rom_ = std::move(rom);
     loaded.ram_.resize(loaded.header_.ram_size, 0xFF);
+    loaded.mbc1_multicart_ =
+        loaded.header_.mapper == MapperType::mbc1 &&
+        loaded.header_.declared_rom_size >= 1024U * 1024U &&
+        has_mbc1_multicart_header(loaded.rom_);
     loaded.mbc5_rumble_variant_ =
         loaded.header_.type_code == 0x1C ||
         loaded.header_.type_code == 0x1D ||
@@ -349,9 +385,6 @@ void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
             ram_enabled_ = (value & 0x0FU) == 0x0AU;
         } else if (address < 0x4000U) {
             mbc1_rom_low5_ = value & 0x1FU;
-            if (mbc1_rom_low5_ == 0) {
-                mbc1_rom_low5_ = 1;
-            }
         } else if (address < 0x6000U) {
             mbc1_bank_high2_ = value & 0x03U;
         } else {
@@ -527,12 +560,15 @@ std::size_t Cartridge::selected_rom_bank(std::uint16_t address) const noexcept {
         return address < 0x4000U ? 0U : mbc5_rom_bank_ % rom_bank_count();
     }
 
-    const auto high = static_cast<std::size_t>(mbc1_bank_high2_) << 5U;
+    const auto low = mbc1_rom_low5_ == 0 ? 1U : mbc1_rom_low5_;
+    const auto high_shift = mbc1_multicart_ ? 4U : 5U;
+    const auto high = static_cast<std::size_t>(mbc1_bank_high2_) << high_shift;
     if (address < 0x4000U) {
         return mbc1_ram_mode_ ? high % rom_bank_count() : 0U;
     }
 
-    const auto bank = high | mbc1_rom_low5_;
+    const auto bank = high |
+        (mbc1_multicart_ ? (static_cast<std::size_t>(low) & 0x0FU) : low);
     return bank % rom_bank_count();
 }
 
