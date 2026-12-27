@@ -202,8 +202,8 @@ std::uint32_t Cpu::step(CpuBus& bus) {
         }
         case 3: {
             const auto value = read_r16(p);
-            bus.idu16(value);
             cycle(bus);
+            bus.idu16(value);
             write_r16(p, static_cast<std::uint16_t>(value + (q == 0 ? 1 : -1)));
             break;
         }
@@ -587,9 +587,9 @@ bool Cpu::condition(unsigned index) const noexcept {
 
 void Cpu::push(CpuBus& bus, std::uint16_t value) {
     const auto first_decrement = registers_.sp;
-    bus.idu16(first_decrement);
     --registers_.sp;
     cycle(bus);
+    bus.idu16(first_decrement);
     write_bus(bus, registers_.sp, static_cast<std::uint8_t>(value >> 8U));
     const auto second_decrement = registers_.sp;
     --registers_.sp;
@@ -738,9 +738,9 @@ void Cpu::service_interrupt(CpuBus& bus, std::uint8_t pending) {
     halted_ = false;
     cycle(bus);
     const auto first_decrement = registers_.sp;
-    bus.idu16(first_decrement);
     --registers_.sp;
     cycle(bus);
+    bus.idu16(first_decrement);
 
     // The high byte is pushed first. If it lands on IE, dispatch selection
     // observes the changed enable bits; an empty enabled-request set cancels

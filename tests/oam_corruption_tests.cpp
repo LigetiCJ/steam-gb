@@ -186,8 +186,8 @@ void test_cpu_idu_hooks() {
           "opcode PC increment and INC rr both report the old 16-bit address");
     check(bus.events.size() >= 7 && bus.events[2] == "idu" &&
               bus.events[3] == "read" && bus.events[4] == "tick" &&
-              bus.events[5] == "idu" && bus.events[6] == "tick",
-          "IDU address events occur before their corresponding 4-T-cycle advance");
+              bus.events[5] == "tick" && bus.events[6] == "idu",
+          "INC rr drives its old address at completion of its internal cycle");
 }
 
 } // namespace

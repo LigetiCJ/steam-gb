@@ -462,7 +462,7 @@ void MemoryBus::request_ppu_interrupts(std::uint8_t requests) noexcept {
 }
 
 void MemoryBus::idu16(std::uint16_t address) {
-    if (address >= 0xFE00U && address <= 0xFEFFU) {
+    if (!dma_active_ && address >= 0xFE00U && address <= 0xFEFFU) {
         ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
     }
 }
@@ -550,6 +550,19 @@ std::uint8_t MemoryBus::read8_cycle_impl(
         // https://ajoneil.github.io/dmg-timing-spec/oam-vram-access/read-locks.html
         timer_reload_cycle_ = false;
         advance_t_cycles(3);
+        if (address >= 0xFE00U) {
+            // CPU data is sampled before the OAM scan row is latched.
+            // Corruption affects the row selected at M-cycle completion.
+            const bool owned = !dma_blocks_cpu_address(address);
+            const auto value = read8_impl(address, Ppu::OamAccess::none);
+            advance_t_cycles(1);
+            if (owned) {
+                const bool combined = with_idu && (idu_address >> 8) == 0xFE;
+                ppu_.cpu_oam_bus_access(combined ? Ppu::OamAccess::read_write
+                                                : Ppu::OamAccess::read);
+            }
+            return value;
+        }
         const auto value = access();
         advance_t_cycles(1);
         return value;
@@ -581,17 +594,18 @@ void MemoryBus::write8_cycle_impl(
         }
     };
 
-    if (address >= 0xFE00U && address <= 0xFE9FU) {
+    if (address >= 0xFE00U && address <= 0xFEFFU) {
         const auto context = ppu_.begin_cpu_oam_write();
         timer_reload_cycle_ = false;
         advance_t_cycles(3);
         // Resolve DMA bus ownership at the write strobe before allowing the
         // PPU's context-sensitive mode-2-to-3 permit check to commit the byte.
-        if (!dma_blocks_cpu_address(address)) {
-            ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
+        const bool owned = !dma_blocks_cpu_address(address);
+        if (owned) {
             ppu_.cpu_write_oam(address, value, context);
         }
         advance_t_cycles(1);
+        if (owned) ppu_.cpu_oam_bus_access(Ppu::OamAccess::write);
         return;
     }
 
