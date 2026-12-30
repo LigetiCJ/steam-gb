@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+
 """Compare a P6 RGB PPM frame with the 2-bit grayscale DMG Acid2 reference PNG."""
 
 from __future__ import annotations

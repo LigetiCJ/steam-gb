@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/battery_save.hpp"
 #include "steamgb/cartridge.hpp"
 

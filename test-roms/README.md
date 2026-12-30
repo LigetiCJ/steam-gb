@@ -28,8 +28,8 @@ committing test binaries by accident.
   BG/OBJ priority, OAM priority, HBlank DMA, KEY0 lock, LCD-off state, and
   MBC1/3/5 out-of-bounds RAM tests.
   Source: <https://github.com/alloncm/MagenTests>
-- **rtc3test v004** — `assets/rtc3test/rtc3test.gb` and its symbol file. The
-  upstream repository is Unlicense.
+- **rtc3test v004** — `assets/rtc3test/rtc3test.gb`. The upstream repository
+  is Unlicense.
   Source/release: <https://github.com/aaaaaa123456789/rtc3test/releases/tag/v004>
 - **MBC3 bank tester source** — `assets/mbc3-tester/mbctest.zip` is a source-only
   archive; the upstream repository has no declared license and the archive does
@@ -68,13 +68,15 @@ permission from the rights holder.
   requiring a serial link, a hardware model other than DMG, or model-specific
   boot behavior should not be counted as DMG failures without adapting their
   documented expectations.
-- Select `--model cgb` to run CGB-only ROMs. Use
+- Select `--model cgb` to run CGB-only ROMs or to run a monochrome ROM in
+  CGB compatibility mode. The default CGB raster profile is CPU CGB-C. Use
   `steamgb-render-rom-frame <rom> breakpoint <output.ppm>` for screenshot
-  tests that signal completion with `LD B,B`.
-- Mealybug tests specifically exercise mid-mode-3 effects. The DMG PPU samples
-  background map and bitplane reads at their fetch stages and monochrome
-  palettes at pixel output. Window and sprite composition still use a scanline
-  snapshot, so some mid-line effects remain incomplete.
+  tests that signal completion with `LD B,B`. For CGB-D raster references,
+  pass `--model cgb --cgb-revision cgbD` to the frame renderer.
+- Mealybug tests specifically exercise mid-mode-3 effects. The PPU fetches
+  map entries and bitplanes for BG/window and OBJ during the scanline and
+  samples palette and layer controls at pixel output. Final composition
+  still happens at the end of mode 3.
 - `dmg-acid2` is a useful visual test, but no screenshot comparison is wired
   into CTest yet.
 - Preserve applicable upstream notices if test material is ever redistributed.
@@ -82,7 +84,7 @@ permission from the rights holder.
   permission. All test assets must remain separate from product ROMs and
   customer content.
 
-## Verification snapshot (2026-12-27)
+## Verification snapshot (2026-12-29)
 
 - **Mooneye `mts-20260714-0944-31510e1`:** 75/75 acceptance, 28/28 mapper,
   and 8/8 `misc` ROMs pass with their documented hardware profiles. This
@@ -95,7 +97,9 @@ permission from the rights holder.
   upstream references with zero differing pixels.
 - **Blargg:** DMG and CGB sound aggregates pass all 12 checks. CPU
   instructions, instruction timing, and both memory timing aggregates pass.
-  `halt_bug.gb` and CGB `interrupt_time.gb` display **Passed** on the LCD.
+  In total, 55 selected ROMs pass via the serial or RAM result protocol.
+  In the previous visual run, `halt_bug.gb` and CGB `interrupt_time.gb`
+  displayed **Passed** on the LCD.
 - **Blargg OAM corruption:** the aggregate passes all eight checks and
   seven standalone ROMs pass. Standalone `7-timing_effect` times out:
   its text output advances beyond cartridge RAM and overwrites its own
@@ -105,9 +109,13 @@ permission from the rights holder.
   on DMG.
 - **rtc3test v004:** basic (8/8), range (7/7), and sub-second writes (8/8)
   passed on both DMG and CGB after selecting each screen with joypad input.
-- **Remaining raster differences:** at the Mealybug `LD B,B` breakpoint,
-  all **24/24 DMG-blob** reference images match exactly. CGB-C remains at
-  **1/31 exact**. Compatibility mode's live background, window, and sprite
-  fetches reduced mismatches, but its timing still needs work. Four of the
-  published CGB-C window images are byte-identical across different ROMs;
-  the counts above use the upstream images as supplied.
+- **Generated mapper tests:** exercise MBC30, MMM01, M161, Wisdom Tree, MBC6,
+  MBC7, HuC1, HuC3, Pocket Camera, and TAMA5 through cartridge bus reads
+  and writes. See the [mapper status](../docs/MAPPER_IMPLEMENTATION_PLAN.md)
+  for coverage and hardware validation gaps.
+- **Mealybug:** exact RGB matches at the `LD B,B` breakpoint are **24/24
+  DMG-blob** and **27/27 CGB-C** for tests with real expected images. The four
+  other CGB-C PNGs (`m3_lcdc_win_en_change_multiple_wx` and
+  `m3_wx_4_change`, `m3_wx_5_change`, `m3_wx_6_change`) say “Expected result
+  not currently available.” Upstream has hardware photos for them, which
+  support visual inspection but do not establish pixel-exact agreement.

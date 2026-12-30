@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <array>
@@ -46,6 +48,8 @@ public:
     /// Addresses outside that range read as FF and ignore writes.
     [[nodiscard]] std::uint8_t read(std::uint16_t address) const noexcept;
     void write(std::uint16_t address, std::uint8_t value) noexcept;
+    [[nodiscard]] std::uint8_t pcm12() const noexcept;
+    [[nodiscard]] std::uint8_t pcm34() const noexcept;
 
     /// Advance by emulated CPU T-cycles.
     void tick(std::uint32_t t_cycles);

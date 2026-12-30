@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/apu.hpp"
 #include "steamgb/memory_bus.hpp"
 
@@ -70,6 +72,9 @@ void Apu::reset_cgb_post_boot(
     reset_dmg_post_boot();
     hardware_mode_ = HardwareMode::cgb;
     pulse1_.enabled = compatibility_mode;
+    // The compatibility handoff retains NR52's channel flag, with silent
+    // channel output (also observable via PCM12 in Non-CGB Mode).
+    pulse1_.volume = 0;
 
     // CGB0's boot ROM leaves wave RAM untouched. Later CGB boot ROMs initialize
     // it to an alternating 00/FF pattern during their sound setup.
@@ -558,6 +563,14 @@ void Apu::clock_channels() noexcept {
             }
         }
     }
+}
+
+std::uint8_t Apu::pcm12() const noexcept {
+    return static_cast<std::uint8_t>(pulse_output(pulse1_) | (pulse_output(pulse2_) << 4U));
+}
+
+std::uint8_t Apu::pcm34() const noexcept {
+    return static_cast<std::uint8_t>(wave_output() | (noise_output() << 4U));
 }
 
 void Apu::emit_sample() {

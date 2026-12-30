@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/memory_bus.hpp"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -304,6 +307,111 @@ void test_hdma(steamgb::MemoryBus& bus) {
           "pending HBlank DMA resumes on a later HBlank after HALT");
 }
 
+void test_pcm_and_infrared(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge, steamgb::Model::cgb);
+    bus.write8(0xFF26, 0);
+    check(bus.read8(0xFF76) == 0 && bus.read8(0xFF77) == 0, "Powered-off PCM taps are zero");
+    bus.write8(0xFF26, 0x80);
+    bus.write8(0xFF11, 0x80);
+    bus.write8(0xFF12, 0x50);
+    bus.write8(0xFF14, 0x80);
+    bus.write8(0xFF16, 0x80);
+    bus.write8(0xFF17, 0xA0);
+    bus.write8(0xFF19, 0x80);
+    bus.write8(0xFF25, 0); // No speaker routing.
+    bus.write8(0xFF76, 0xFF);
+    check(bus.read8(0xFF76) == 0xA5, "PCM12 exposes the raw duty/envelope outputs and ignores writes");
+
+    bus.write8(0xFF30, 0xBC);
+    bus.write8(0xFF1A, 0x80);
+    bus.write8(0xFF1C, 0x20);
+    bus.write8(0xFF1D, 0xFF);
+    bus.write8(0xFF1E, 0x87);
+    bus.tick(2);
+    check(bus.read8(0xFF77) == 0x0C, "PCM34 exposes the current wave sample before mixing");
+
+    bus.set_infrared_input(true);
+    check(bus.read8(0xFF56) == 0x3E, "RP ignores received light while its receiver is disabled");
+    bus.write8(0xFF56, 0xC0);
+    check(bus.read8(0xFF56) == 0xFC && !bus.infrared_emitting(), "RP detects light with active-low bit 1");
+    bus.set_infrared_input(false);
+    check(bus.read8(0xFF56) == 0xFE, "RP reports no light once input is cleared");
+    bus.write8(0xFF56, 1);
+    check(bus.infrared_emitting(), "RP exposes the LED output");
+}
+
+void test_cgb_fetch_row_latch(steamgb::Cartridge& cartridge) {
+    using Rgb = std::array<std::uint8_t, 3>;
+    const auto first_pixel = [&](steamgb::CgbRevision revision) {
+        steamgb::MemoryBus bus(cartridge, steamgb::Model::cgb, false, revision);
+        bus.write8(0xFF40, 0);
+        bus.write8(0x8000, 0xFF); // Row 0 low bitplane = 1; high bitplane = 0.
+        bus.write8(0x8003, 0xFF); // Row 1 high bitplane = 1.
+        bus.write8(0xFF68, 0x82);
+        bus.write8(0xFF69, 0x1F); // Color 1 = red.
+        bus.write8(0xFF69, 0);
+        bus.write8(0xFF68, 0x86);
+        bus.write8(0xFF69, 0xE0); // Color 3 = green.
+        bus.write8(0xFF69, 3);
+        bus.write8(0xFF40, 0x91);
+        // CGB-C has read the low plane; CGB-D has already latched SCY
+        // at its map read, even though it has not read either plane yet.
+        bus.tick(85);
+        bus.write8(0xFF42, 1);
+        check(bus.read8(0xFF42) == 1, "SCY CPU readback is immediate");
+        bus.tick(456U * 144U);
+        const auto rgba = bus.frame_rgba();
+        return Rgb{rgba[0], rgba[1], rgba[2]};
+    };
+    check(first_pixel(steamgb::CgbRevision::cgb_abcde) == Rgb{0, 255, 0},
+          "Early CGB revisions can read the two tile planes from different rows");
+    check(first_pixel(steamgb::CgbRevision::cgb_d) == Rgb{255, 0, 0},
+          "CGB-D takes both tile planes from the latched row");
+}
+
+void test_cgb_window_right_edge(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge, steamgb::Model::cgb);
+    bus.write8(0xFF40, 0);
+    bus.write8(0xFF68, 0x80);
+    bus.write8(0xFF69, 0xFF);
+    bus.write8(0xFF69, 0x7F); // BG color 0 is white.
+    bus.write8(0xFF69, 0x1F);
+    bus.write8(0xFF69, 0x00); // Window color 1 is red.
+    bus.write8(0x8010, 0xFF);
+    bus.write8(0x8012, 0xFF);
+    bus.write8(0x9C00, 1);
+    bus.write8(0xFF4A, 0);
+    bus.write8(0xFF4B, 166);
+    bus.write8(0xFF40, 0xF1);
+    bus.tick(456);
+    bus.write8(0xFF40, 0xD1);
+    bus.write8(0xFF40, 0xF1);
+    bus.tick(456U * 144U);
+    const auto rgba = bus.frame_rgba();
+    const auto green = [&](std::size_t x, std::size_t y) { return rgba[(y * 160 + x) * 4 + 1]; };
+    check(green(158, 0) == 255 && green(159, 0) == 0, "CGB displays one window pixel at WX=166");
+    check(green(159, 1) == 255, "Disabling the native window clears the latched WY match");
+}
+
+void test_cgb_c_oam_irq_leads_stat(steamgb::Cartridge& cartridge) {
+    steamgb::MemoryBus bus(cartridge, steamgb::Model::cgb);
+    bus.write8(0xFF40, 0);
+    bus.write8(0xFF41, 0x20);
+    bus.write8(0xFF0F, 0);
+    bus.write8(0xFF40, 0x91);
+    bus.tick(449); // LCD enable starts at dot 2, so this is dot 451.
+    check((bus.read8(0xFF0F) & 2U) == 0, "CGB-C has no OAM interrupt before the early edge");
+    bus.tick(1);
+    check((bus.read8(0xFF0F) & 2U) != 0 &&
+              (bus.read8(0xFF41) & 3U) == 0 && bus.read8(0xFF44) == 0,
+          "CGB-C requests STAT for the next OAM scan while LY and STAT still report HBlank");
+    bus.write8(0xFF0F, 0);
+    bus.tick(4);
+    check((bus.read8(0xFF41) & 3U) == 2 && bus.read8(0xFF44) == 1 &&
+              (bus.read8(0xFF0F) & 2U) == 0,
+          "CGB-C does not request a second STAT interrupt when the OAM mode becomes visible");
+}
+
 } // namespace
 
 int main() {
@@ -322,6 +430,10 @@ int main() {
     test_dmg_register_isolation(cartridge);
     test_cgb_post_boot_profiles(cartridge);
     test_speed_switch(cartridge);
+    test_pcm_and_infrared(cartridge);
+    test_cgb_fetch_row_latch(cartridge);
+    test_cgb_window_right_edge(cartridge);
+    test_cgb_c_oam_irq_leads_stat(cartridge);
     std::error_code ignored;
     std::filesystem::remove(rom_path, ignored);
     if (failures != 0) {

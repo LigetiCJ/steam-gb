@@ -1,12 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/battery_save.hpp"
 #include "steamgb/cartridge.hpp"
 #include "steamgb/cpu.hpp"
 #include "steamgb/memory_bus.hpp"
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +41,39 @@ constexpr std::array<Button, 8> kButtons{
 using AudioStream = std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)>;
 static_assert(offsetof(steamgb::Apu::StereoSample, right) == sizeof(std::int16_t));
 static_assert(sizeof(steamgb::Apu::StereoSample) == 2 * sizeof(std::int16_t));
+
+struct RomSelection {
+    std::string path;
+    std::string error;
+    std::atomic<bool> finished{};
+};
+
+void SDLCALL receive_rom_selection(void* userdata, const char* const* files, int) {
+    auto& selection = *static_cast<RomSelection*>(userdata);
+    if (!files) {
+        selection.error = SDL_GetError();
+        if (selection.error.empty()) selection.error = "Could not open the file picker.";
+    } else if (*files) {
+        selection.path = *files;
+    }
+    selection.finished.store(true, std::memory_order_release);
+}
+
+std::string pick_rom(std::string& error) {
+    constexpr SDL_DialogFileFilter filters[]{{"Game Boy ROM", "gb;gbc"}};
+    RomSelection selection;
+    SDL_ShowOpenFileDialog(receive_rom_selection, &selection, nullptr, filters, 1, nullptr, false);
+    SDL_Event event;
+    while (!selection.finished.load(std::memory_order_acquire)) {
+        SDL_WaitEventTimeout(&event, 50);
+    }
+    error = std::move(selection.error);
+    return std::move(selection.path);
+}
+
+std::filesystem::path utf8_path(std::string_view text) {
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
 
 struct InputState {
     std::array<bool, kButtons.size()> keyboard{};
@@ -195,23 +232,91 @@ void render_frame(SDL_Renderer* renderer, SDL_Texture* texture) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool import = argc == 4 || argc == 5;
-    const bool replace_save = argc == 5 && std::string_view(argv[4]) == "--replace-save";
-    if (argc != 2 && (!import || std::string_view(argv[2]) != "--import-save" ||
-                      (argc == 5 && !replace_save))) {
-        std::cerr << "Usage: steam-gb <game.gb|game.gbc> "
-                     "[--import-save <raw.sav> [--replace-save]]\n";
-        return 2;
+    const char* import_path = nullptr;
+    bool replace_save = false;
+    std::optional<steamgb::Model> requested_model;
+    auto mapper = steamgb::MapperOverride::automatic;
+    const auto usage = [] {
+        std::cout << "Open a ROM: run steam-gb without arguments for the file picker.\n"
+                     "Usage: steam-gb <game.gb|game.gbc> "
+                     "[--model dmg|cgb] [--mapper mbc30|m161|wisdom-tree] "
+                     "[--import-save <raw.sav> [--replace-save]]\n"
+                     "       steam-gb --help | --version\n";
+    };
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        usage();
+        return 0;
     }
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::cout << "Steam GB " STEAMGB_VERSION "\n";
+        return 0;
+    }
+    const auto invalid_arguments = [&] {
+        usage();
+        return 2;
+    };
+    for (int i = 2; i < argc; ++i) {
+        const std::string_view option(argv[i]);
+        if (option == "--replace-save" && !replace_save) {
+            replace_save = true;
+            continue;
+        }
+        if (++i >= argc) return invalid_arguments();
+        const std::string_view value(argv[i]);
+        if (option == "--import-save" && !import_path) {
+            import_path = argv[i];
+        } else if (option == "--model" && !requested_model) {
+            if (value == "dmg") requested_model = steamgb::Model::dmg;
+            else if (value == "cgb") requested_model = steamgb::Model::cgb;
+            else return invalid_arguments();
+        } else if (option == "--mapper" && mapper == steamgb::MapperOverride::automatic) {
+            if (value == "mbc30") mapper = steamgb::MapperOverride::mbc30;
+            else if (value == "m161") mapper = steamgb::MapperOverride::m161;
+            else if (value == "wisdom-tree") mapper = steamgb::MapperOverride::wisdom_tree;
+            else return invalid_arguments();
+        } else {
+            return invalid_arguments();
+        }
+    }
+    if (replace_save && !import_path) return invalid_arguments();
 
-    steamgb::Cartridge cartridge;
+    struct SdlLifetime {
+        ~SdlLifetime() { SDL_Quit(); }
+    };
+    const SdlLifetime sdl;
+    SDL_SetAppMetadata("Steam GB", STEAMGB_VERSION, "com.steamgb.player");
     std::string error;
-    if (!steamgb::Cartridge::load(argv[1], cartridge, error)) {
-        std::cerr << "Unable to load cartridge: " << error << '\n';
+    const bool use_picker = argc < 2;
+    const auto report_launch_error = [&](const char* title, const std::string& message) {
+        std::cerr << title << ": " << message << '\n';
+        if (use_picker) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, message.c_str(), nullptr);
         return 1;
+    };
+    std::string rom_path;
+    if (use_picker) {
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            return report_launch_error("Video initialization failed", SDL_GetError());
+        }
+        rom_path = pick_rom(error);
+        if (rom_path.empty()) {
+            return error.empty() ? 0 : report_launch_error("Unable to choose a ROM", error);
+        }
+    } else {
+        rom_path = argv[1];
+    }
+    steamgb::Cartridge cartridge;
+    if (!steamgb::Cartridge::load(utf8_path(rom_path), cartridge, error, mapper)) {
+        return report_launch_error("Unable to load cartridge", error);
     }
 
     const auto& header = cartridge.header();
+    const bool color_capable = (header.cgb_flag & 0x80U) != 0;
+    const auto model = requested_model.value_or(
+        color_capable ? steamgb::Model::cgb : steamgb::Model::dmg);
+    if (model == steamgb::Model::dmg && (header.cgb_flag & 0xC0U) == 0xC0U) {
+        std::cerr << "This cartridge requires Game Boy Color hardware.\n";
+        return 1;
+    }
     std::cout << "Loaded: " << header.title << '\n'
               << "ROM bytes: " << header.declared_rom_size << '\n'
               << "Cartridge type: 0x" << std::hex
@@ -227,37 +332,32 @@ int main(int argc, char** argv) {
         const std::unique_ptr<char, decltype(&SDL_free)> preference_path(
             SDL_GetPrefPath("SteamGB", "SteamGB"), SDL_free);
         if (!preference_path) {
-            std::cerr << "Could not resolve the save directory: " << SDL_GetError() << '\n';
-            return 1;
+            return report_launch_error("Could not resolve the save directory", SDL_GetError());
         }
-        const std::string_view utf8(preference_path.get());
-        const auto save_root =
-            std::filesystem::path(std::u8string(utf8.begin(), utf8.end())) / "saves";
+        const auto save_root = utf8_path(preference_path.get()) / "saves";
         if (!save.open(save_root, error)) {
-            std::cerr << "Unable to load battery save: " << error << '\n';
-            return 1;
+            return report_launch_error("Unable to load battery save", error);
         }
         std::cout << "Battery save: " << save.path() << '\n';
     }
-    if (import) {
+    if (import_path) {
         std::cout << "Importing raw cartridge RAM for " << header.title
                   << " (no RTC data in this format)\n";
-        if (!save.import_ram(argv[3], replace_save, error)) {
+        if (!save.import_ram(utf8_path(import_path), replace_save, error)) {
             std::cerr << "Unable to import save: " << error << '\n';
             return 1;
         }
     }
 
-    const bool color = (header.cgb_flag & 0x80U) != 0;
-    steamgb::MemoryBus bus(cartridge, color ? steamgb::Model::cgb : steamgb::Model::dmg);
+    const bool compatibility = model == steamgb::Model::cgb && !color_capable;
+    steamgb::MemoryBus bus(cartridge, model, compatibility);
     steamgb::Cpu cpu;
-    if (color) cpu.reset_cgb();
+    if (compatibility) cpu.reset_cgb_compatibility(cartridge.cgb_compatibility_title_checksum());
+    else if (model == steamgb::Model::cgb) cpu.reset_cgb();
     else cpu.reset_dmg();
 
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        std::cerr << "SDL initialization failed: " << SDL_GetError() << '\n';
-        SDL_Quit();
-        return 1;
+    if (!SDL_Init(SDL_INIT_GAMEPAD | (use_picker ? 0 : SDL_INIT_VIDEO))) {
+        return report_launch_error("SDL initialization failed", SDL_GetError());
     }
 
     const int result = [&]() -> int {
@@ -309,6 +409,8 @@ int main(int argc, char** argv) {
         bool runtime_error = false;
         auto previous_time = std::chrono::steady_clock::now();
         auto next_autosave = previous_time + std::chrono::seconds(5);
+        auto next_rumble_update = previous_time;
+        bool gamepad_rumbling = false;
         bool autosave_failed = false;
         long double cycle_budget = 0.0L;
 
@@ -338,6 +440,7 @@ int main(int argc, char** argv) {
                     if (gamepad && event.gdevice.which == gamepad_id) {
                         gamepad.reset();
                         gamepad_id = 0;
+                        gamepad_rumbling = false;
                         clear_gamepad(input);
                         input.apply(bus);
                         open_first_gamepad(gamepad, gamepad_id);
@@ -364,6 +467,15 @@ int main(int argc, char** argv) {
             }
 
             const auto now = std::chrono::steady_clock::now();
+            if (header.mapper == steamgb::MapperType::mbc7) {
+                constexpr int neutral = 0x81D0;
+                constexpr int one_g = 0x70;
+                const auto tilt = [&](SDL_GamepadAxis axis) {
+                    const int stick = gamepad ? SDL_GetGamepadAxis(gamepad.get(), axis) : 0;
+                    return static_cast<std::uint16_t>(neutral - stick * one_g / 32768);
+                };
+                cartridge.set_accelerometer(tilt(SDL_GAMEPAD_AXIS_RIGHTX), tilt(SDL_GAMEPAD_AXIS_RIGHTY));
+            }
             const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(
                 now - previous_time
             );
@@ -384,6 +496,14 @@ int main(int argc, char** argv) {
             }
 
             push_audio_samples(bus, audio_stream);
+
+            const bool rumble = cartridge.rumble_active();
+            if (gamepad && (rumble != gamepad_rumbling || (rumble && now >= next_rumble_update))) {
+                const std::uint16_t motor = rumble ? 0x8000 : 0;
+                (void)SDL_RumbleGamepad(gamepad.get(), motor, motor, rumble ? 150 : 0);
+                gamepad_rumbling = rumble;
+                next_rumble_update = now + std::chrono::milliseconds(100);
+            }
 
             if (now >= next_autosave) {
                 next_autosave = now + std::chrono::seconds(5);
@@ -438,6 +558,5 @@ int main(int argc, char** argv) {
         return 0;
     }();
 
-    SDL_Quit();
     return result;
 }

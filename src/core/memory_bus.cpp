@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/memory_bus.hpp"
 
 namespace steamgb {
@@ -61,7 +63,7 @@ MemoryBus::MemoryBus(
       model_(model),
       cgb_compatibility_mode_(model == Model::cgb && cgb_compatibility_mode),
       cgb_revision_(cgb_revision),
-      ppu_(model, cgb_compatibility_mode_),
+      ppu_(model, cgb_compatibility_mode_, cgb_revision),
       apu_(
           Apu::kDefaultSampleRate,
           model == Model::cgb ? Apu::HardwareMode::cgb : Apu::HardwareMode::dmg
@@ -191,9 +193,7 @@ std::uint8_t MemoryBus::read8_impl(
     }
     if (model_ == Model::cgb &&
         (address == 0xFF76U || address == 0xFF77U)) {
-        // The CGB PCM taps are read-only. The post-boot channel outputs are
-        // modeled as silent until the APU's CGB mixer path is implemented.
-        return 0x00;
+        return address == 0xFF76U ? apu_.pcm12() : apu_.pcm34();
     }
     if (address >= 0xFF10U && address <= 0xFF3FU) {
         return apu_.read(address);
@@ -223,8 +223,11 @@ std::uint8_t MemoryBus::read8_impl(
             : 0xFFU;
     }
     if (address == 0xFF56U) {
-        return model_ == Model::cgb && !cgb_compatibility_mode_
-            ? io_[address - 0xFF00U] : 0xFFU;
+        if (model_ != Model::cgb || cgb_compatibility_mode_) return 0xFFU;
+        const auto control = io_[0x56];
+        const bool detects_light = (control & 0xC0U) == 0xC0U &&
+                                   (infrared_input_ || infrared_emitting());
+        return static_cast<std::uint8_t>(detects_light ? control & ~2U : control);
     }
     if (address >= 0xFF72U && address <= 0xFF75U && model_ == Model::cgb) {
         if (address == 0xFF74U && cgb_compatibility_mode_) {
@@ -623,14 +626,33 @@ void MemoryBus::write8_cycle_impl(
 
     if (is_ppu_register(address)) {
         timer_reload_cycle_ = false;
-        advance_t_cycles(3);
+        const bool cgb_c_single_speed = model_ == Model::cgb &&
+            cgb_revision_ == CgbRevision::cgb_abcde && !double_speed_;
+        const bool cgb_palette_write = address >= 0xFF47U && address <= 0xFF49U;
+        // In normal-speed CGB-C the palette and WX latches update at
+        // the end of the M-cycle. The LCDC tile-address selector responds
+        // earlier than the other bits of LCDC.
+        const auto before_write = cgb_c_single_speed && (cgb_palette_write || address == 0xFF4BU)
+            ? 4U : 3U;
+        if (cgb_c_single_speed && address == 0xFF40U &&
+            ((ppu_.read_register(address) ^ value) & 0x10U) != 0) {
+            advance_t_cycles(2);
+            if (!dma_blocks_cpu_address(address)) {
+                const auto lcdc = ppu_.read_register(address);
+                request_ppu_interrupts(ppu_.cpu_write_register(address,
+                    static_cast<std::uint8_t>((lcdc & ~0x10U) | (value & 0x10U))));
+            }
+            advance_t_cycles(1);
+        } else {
+            advance_t_cycles(before_write);
+        }
         if (!dma_blocks_cpu_address(address)) {
             if (with_idu) {
                 idu16(idu_address);
             }
             request_ppu_interrupts(ppu_.cpu_write_register(address, value));
         }
-        advance_t_cycles(1);
+        advance_t_cycles(4U - before_write);
         return;
     }
 
@@ -903,7 +925,7 @@ void MemoryBus::tick_cpu_cycle() {
 }
 
 void MemoryBus::tick_base_cycle() {
-    cartridge_.tick(1);
+    cartridge_.tick(1, double_speed_);
     apu_.tick(1);
     const auto previous_mode = ppu_.mode();
     const auto ppu_requests = ppu_.tick(1);

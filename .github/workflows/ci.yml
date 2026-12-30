@@ -1,4 +1,5 @@
-name: Native CI
+# SPDX-License-Identifier: Apache-2.0
+name: Native CI and release builds
 
 on:
   push:
@@ -16,39 +17,89 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # GitHub-hosted standard runners are x64 for these labels.
           - name: Linux (x64)
-            os: ubuntu-24.04
-            triplet: x64-linux
+            os: ubuntu-22.04
+            artifact: linux-x64
           - name: Windows (x64)
             os: windows-2025
-            triplet: x64-windows
-          - name: macOS (Intel x64)
-            os: macos-15-intel
-            triplet: x64-osx
-          # macos-15 is an Apple Silicon (arm64) standard runner.
-          - name: macOS (arm64)
+            artifact: windows-x64
+          - name: macOS (universal)
             os: macos-15
-            triplet: arm64-osx
+            artifact: macos-universal
 
     steps:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Configure with vcpkg
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev \
+            libxfixes-dev libxss-dev libxtst-dev libwayland-dev libxkbcommon-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev
+
+      - name: Configure with bundled SDL3
         shell: pwsh
         run: |
-          $toolchain = Join-Path $env:VCPKG_INSTALLATION_ROOT "scripts/buildsystems/vcpkg.cmake"
-          cmake -S . -B build `
-            "-DCMAKE_TOOLCHAIN_FILE=$toolchain" `
-            "-DVCPKG_TARGET_TRIPLET=${{ matrix.triplet }}" `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DBUILD_TESTING=ON `
-            -DSTEAMGB_BUILD_TESTS=ON `
-            -DSTEAMGB_BUILD_APP=ON
+          $cmakeArgs = @('-S', '.', '-B', 'build', '-DCMAKE_BUILD_TYPE=Release',
+                         '-DBUILD_TESTING=ON', '-DSTEAMGB_PACKAGE_APP=ON')
+          if ($IsWindows) { $cmakeArgs += @('-A', 'x64') }
+          if ($IsMacOS) {
+            $cmakeArgs += @('-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64',
+                            '-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0')
+          }
+          cmake @cmakeArgs
 
       - name: Build
         run: cmake --build build --config Release --parallel
 
       - name: Run CTest
         run: ctest --test-dir build --output-on-failure -C Release
+
+      - name: Install and smoke-test release files
+        shell: pwsh
+        env:
+          PACKAGE: steam-gb-${{ matrix.artifact }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake --install build --config Release --prefix "dist/$env:PACKAGE"
+          $root = "dist/$env:PACKAGE"
+          if ($IsMacOS) {
+            $app = "$root/Steam GB.app"
+            $program = "$app/Contents/MacOS/Steam GB"
+            lipo -verify_arch arm64 x86_64 $program
+            codesign --force --sign - $app
+            codesign --verify $app
+          } elseif ($IsWindows) {
+            $program = "$root/steam-gb.exe"
+          } else {
+            $program = "$root/steam-gb"
+          }
+          & (Resolve-Path $program).Path --version
+
+      - name: Archive release files
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          PACKAGE: steam-gb-${{ matrix.artifact }}
+        run: |
+          if ($IsWindows) {
+            Compress-Archive -Path "dist/$env:PACKAGE" -DestinationPath "$env:PACKAGE.zip"
+          } elseif ($IsMacOS) {
+            ditto -c -k --keepParent "dist/$env:PACKAGE" "$env:PACKAGE.zip"
+          } else {
+            tar -czf "$env:PACKAGE.tar.gz" -C dist $env:PACKAGE
+          }
+
+      - name: Upload release archives
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: steam-gb-${{ matrix.artifact }}
+          path: |
+            steam-gb-${{ matrix.artifact }}.zip
+            steam-gb-${{ matrix.artifact }}.tar.gz
+          if-no-files-found: error

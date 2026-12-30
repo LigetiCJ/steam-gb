@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/apu.hpp"
 #include "steamgb/memory_bus.hpp"
 

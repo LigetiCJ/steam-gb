@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/ppu.hpp"
 
 #include <algorithm>
@@ -11,7 +13,7 @@ namespace {
 constexpr std::uint8_t kVblankRequest = 0x01;
 constexpr std::uint8_t kStatRequest = 0x02;
 constexpr std::array<std::uint8_t, 4> kShadeValues{255, 170, 85, 0};
-constexpr std::array<std::uint8_t, 8> kDmgBootRegisteredMark{
+constexpr std::array<std::uint8_t, 8> kBootRegisteredMark{
     0x3C, 0x42, 0xB9, 0xA5, 0xB9, 0xA5, 0x42, 0x3C
 };
 
@@ -26,6 +28,7 @@ constexpr std::uint16_t kDmgOutputDelay = 15;
 // at T4F, after the real CUPA latch has already seen the new bus value.
 // https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/startup-fine-scroll.html
 constexpr std::uint16_t kDmgFirstVisibleTileReadDelay = 7;
+constexpr std::uint16_t kCgbCFirstVisibleTileReadDelay = 5;
 
 constexpr std::uint16_t kWindowStartupDots = 6;
 
@@ -40,9 +43,11 @@ std::size_t tile_row_offset(
 
 } // namespace
 
-Ppu::Ppu(Model model, bool cgb_compatibility_mode) noexcept
+Ppu::Ppu(Model model, bool cgb_compatibility_mode, CgbRevision revision) noexcept
     : model_(model),
-      cgb_compatibility_mode_(model == Model::cgb && cgb_compatibility_mode) {
+      cgb_compatibility_mode_(model == Model::cgb && cgb_compatibility_mode),
+      cgb_latched_bg_y_(model == Model::cgb && revision == CgbRevision::cgb_d),
+      cgb_c_timing_(model == Model::cgb && revision == CgbRevision::cgb_abcde) {
     // Pan Docs docs/reference/pandocs/Power_Up_Sequence.md, lines 302-313:
     // LCDC=91, STAT=85, LY/LYC/SCY/SCX/WY/WX=00, BGP=FC. OBP0/OBP1
     // are not initialized by the DMG boot ROM; use FF deterministically.
@@ -50,11 +55,11 @@ Ppu::Ppu(Model model, bool cgb_compatibility_mode) noexcept
     // LY's early reset. The exact boot-ROM hand-off dot varies; four remaining
     // dots is a deterministic approximation before ordinary line-0 mode 2.
     dot_ = 452;
-    if (model_ == Model::dmg) {
-        // The DMG boot ROM leaves the registered-mark tile at 0x8190 in
-        // VRAM. It uses only the low bitplane (color 1).
-        for (std::size_t row = 0; row < kDmgBootRegisteredMark.size(); ++row) {
-            vram_[0][0x190 + row * 2] = kDmgBootRegisteredMark[row];
+    if (model_ == Model::dmg || cgb_c_timing_) {
+        // The boot ROM leaves the monochrome logo's registered-mark tile
+        // at $8190, including on CGB-C. Only its low bitplane is set.
+        for (std::size_t row = 0; row < kBootRegisteredMark.size(); ++row) {
+            vram_[0][0x190 + row * 2] = kBootRegisteredMark[row];
         }
     }
     bg_palette_data_.fill(0xFF);
@@ -293,11 +298,28 @@ std::uint8_t Ppu::write_register(
         const auto old_lcdc = registers_[0];
         const bool bg_was_enabled = (old_lcdc & 1U) != 0;
         const bool obj_was_enabled = (old_lcdc & 2U) != 0;
-        if (uses_dmg_palettes() && dmg_window_active_ && (value & 0x20U) == 0) {
+        if (!uses_dmg_palettes() && (old_lcdc & 0x20U) != 0 && (value & 0x20U) == 0) {
+            window_y_triggered_ = false;
+        }
+        if (dmg_window_active_ && (value & 0x20U) == 0) {
             dmg_window_active_ = false;
             ++window_line_;
         }
         registers_[0] = value;
+        if (cgb_c_timing_) {
+            // The CGB-C pixel mux continues sampling the previous layer
+            // enables for two LCD clocks after the CPU-side write.
+            if (mode_ == kStatMode3 && ((old_lcdc ^ value) & 3U) != 0 && lcd_enabled()) {
+                cgb_layer_gate_delay_ = 3;
+            } else if (mode_ != kStatMode3 || !lcd_enabled()) {
+                cgb_layer_gate_ = value & 3U;
+                cgb_layer_gate_delay_ = 0;
+            }
+            if (mode_ == kStatMode3 && ((old_lcdc ^ value) & 0x10U) != 0) {
+                cgb_tileset_edge_dot_ = dot_ + 1;
+                if ((value & 0x10U) == 0) cgb_tileset_bus_held_ = true;
+            }
+        }
         if (model_ == Model::dmg && mode_ == kStatMode3 &&
             (old_lcdc & 0x20U) == 0 && (value & 0x20U) != 0 &&
             dmg_window_pending_dot_ != 0 && dot_ <= dmg_window_pending_dot_ + 1) {
@@ -310,7 +332,7 @@ std::uint8_t Ppu::write_register(
         dmg_obj_off_overlap_ = model_ == Model::dmg && mode_ == kStatMode3 &&
             obj_was_enabled && (value & 2U) == 0 && dmg_output_x_ != 0 &&
             dot_ + 1 == dmg_output_dot_;
-        if (uses_dmg_palettes() && mode_ == kStatMode3 && obj_was_enabled &&
+        if (uses_dmg_palettes() && !cgb_c_timing_ && mode_ == kStatMode3 && obj_was_enabled &&
             (value & 2U) == 0 && dmg_sprite_fetch_index_ < dmg_sprite_count_) {
             const auto& sprite = dmg_sprites_[dmg_sprite_fetch_index_];
             if (sprite.match_dot <= dot_ && dot_ < sprite.match_dot + sprite.stall) {
@@ -468,6 +490,9 @@ void Ppu::write_cgb_register(std::uint16_t address, std::uint8_t value) noexcept
 std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
     std::uint8_t requests = 0;
     for (std::uint32_t cycle = 0; cycle < t_cycles; ++cycle) {
+        if (cgb_layer_gate_delay_ != 0 && --cgb_layer_gate_delay_ == 0) {
+            cgb_layer_gate_ = registers_[0] & 3U;
+        }
         if (!lcd_enabled()) {
             continue;
         }
@@ -485,11 +510,11 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             }
             continue;
         }
-        if (uses_dmg_palettes() && mode_ == kStatMode2 && (dot_ & 1U) == 0) {
+        if (mode_ == kStatMode2 && (dot_ & 1U) == 0) {
             select_sprite(dmg_sprites_, dmg_sprite_count_, dot_ / 2 - 1);
         }
         if (ly_ < kHeight && dot_ == kMode2Dots) {
-            if (uses_dmg_palettes() && mode_ == kStatMode0) {
+            if (mode_ == kStatMode0) {
                 // Retain the coarse first-line OBJ schedule used on LCD
                 // startup, where there is no CPU-visible Mode 2 interval.
                 dmg_sprite_count_ = 0;
@@ -499,62 +524,66 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             }
             set_mode(kStatMode3, requests);
         }
-        // On DMG the fine-scroll comparator starts when the first tile
-        // reaches the shifter, several dots after STAT reports Mode 3.
+        // On DMG and CGB-C the fine-scroll comparator starts several dots
+        // after STAT reports Mode 3.
         // https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/startup-fine-scroll.html
         constexpr auto kDmgFineScrollDot = kMode2Dots + 5;
-        if (ly_ < kHeight && dot_ == (model_ == Model::dmg ? kDmgFineScrollDot : kMode2Dots)) {
+        const auto fine_scroll_dot = model_ == Model::dmg || cgb_c_timing_
+            ? kDmgFineScrollDot : kMode2Dots;
+        if (ly_ < kHeight && dot_ == fine_scroll_dot) {
             // Fine SCX scrolling discards up to seven pixels at the start of
             // the line, extending mode 3 by the same number of dots. Each
             // selected OBJ can also stall the fetcher (Pan Docs, Rendering).
             const auto fine_scroll = registers_[3] & 0x07U;
-            if (uses_dmg_palettes()) {
-                dmg_obj_stall_.fill(0);
-                dmg_output_dot_ = kMode2Dots + kDmgOutputDelay + fine_scroll;
-            }
+            dmg_obj_stall_.fill(0);
+            dmg_output_dot_ = kMode2Dots + kDmgOutputDelay + fine_scroll;
             bg_fetch_.obj_stall.fill(0);
             bg_fetch_.left = -static_cast<int>(fine_scroll);
             bg_fetch_.fine_scroll = fine_scroll;
             bg_fetch_.stage = BgFetch::Stage::map;
-            bg_fetch_.next_dot = kMode2Dots + kDmgFirstVisibleTileReadDelay;
+            bg_fetch_.next_dot = kMode2Dots + (cgb_c_timing_
+                ? kCgbCFirstVisibleTileReadDelay : kDmgFirstVisibleTileReadDelay);
             bg_fetch_.window_restart = false;
+            cgb_tileset_edge_dot_ = 0;
+            cgb_obj_bus_dot_ = 0;
             dmg_window_active_ = false;
             dmg_window_x_ = 0;
             dmg_window_pending_dot_ = 0;
             dmg_window_stall_x_ = kWidth;
             mode3_end_ = static_cast<std::uint16_t>(
                 kMode3End + fine_scroll + mode3_penalty());
-            if (uses_dmg_palettes()) {
-                dmg_sprite_fetch_index_ = 0;
-                // WX=0 can match once the first BG fetch completes, before SCX
-                // gates the horizontal counter. The counter is seven pixels
-                // ahead of the visible columns, and this comparator sample
-                // precedes the corresponding LCD output by two more dots.
-                dmg_window_match_dot_ = dmg_output_dot_ - fine_scroll - 9;
-                dmg_output_dot_ += dmg_obj_stall_[0];
-            }
+            dmg_sprite_fetch_index_ = 0;
+            // WX=0 can match once the first BG fetch completes, before SCX
+            // gates the horizontal counter. The counter is seven pixels
+            // ahead of the visible columns, and this comparator sample
+            // precedes the corresponding LCD output by two more dots.
+            dmg_window_match_dot_ = dmg_output_dot_ - fine_scroll - 9;
+            dmg_output_dot_ += dmg_obj_stall_[0];
         }
-        if (uses_dmg_palettes() && mode_ == kStatMode3 && dot_ >= kDmgFineScrollDot) {
+        if (mode_ == kStatMode3 && dot_ >= kDmgFineScrollDot) {
             fetch_dmg_sprite();
+        }
+        if (mode_ == kStatMode3 && dot_ == cgb_obj_bus_dot_) {
+            cgb_last_tile_data_ = cgb_obj_bus_value_;
+            cgb_tileset_bus_held_ = true;
         }
         if (model_ == Model::dmg && ly_ < kHeight) {
             if ((dot_ & 3U) == 0 && ly_ == wy_ && (registers_[0] & 0x20U) != 0) {
                 window_y_triggered_ = true;
             }
         }
-        if (uses_dmg_palettes() && mode_ == kStatMode3 && dot_ == dmg_window_match_dot_) {
+        if (mode_ == kStatMode3 && dot_ == dmg_window_match_dot_) {
             tick_dmg_window();
         }
         if (mode_ == kStatMode3 && dot_ == bg_fetch_.next_dot) {
             fetch_bg();
         }
-        if (uses_dmg_palettes() && ly_ < kHeight &&
-            dmg_output_x_ < kWidth && dot_ == dmg_output_dot_) {
+        if (ly_ < kHeight && dmg_output_x_ < kWidth && dot_ == dmg_output_dot_) {
             sample_dmg_palettes();
         }
         if (mode_ == kStatMode3 && dot_ == mode3_end_) {
             render_scanline();
-            if (uses_dmg_palettes() && dmg_window_active_) {
+            if (dmg_window_active_) {
                 dmg_window_active_ = false;
                 ++window_line_;
             }
@@ -572,9 +601,7 @@ std::uint8_t Ppu::tick(std::uint32_t t_cycles) noexcept {
             ++ly_;
             coincidence_ = ly_ == registers_[4];
             if (ly_ == kHeight) {
-                if (model_ == Model::dmg) {
-                    window_y_triggered_ = false;
-                }
+                window_y_triggered_ = false;
                 // DMG also requests STAT when the mode-2 interrupt source is
                 // enabled as VBlank begins, even though STAT reports mode 1.
                 // This edge is verified by the Mooneye vblank_stat_intr test.
@@ -759,11 +786,15 @@ std::uint8_t Ppu::update_stat_line() noexcept {
     // portion of that pulse after Mode 1 clears can request Mode 2.
     // https://ajoneil.github.io/dmg-timing-spec/stat-interrupts.html
     const auto current_mode = mode();
+    // CGB-C raises the regular-line OAM interrupt before this core's
+    // line-boundary STAT/LY update. Line 0 after VBlank has no early edge.
+    const bool cgb_mode2_lead = cgb_c_timing_ && current_mode == kStatMode0 &&
+        ly_ + 1U < kHeight && dot_ >= kDotsPerLine - 4U;
     const bool mode2_irq = model_ == Model::dmg
         ? ((current_mode == kStatMode2 && dot_ < 2) ||
            (current_mode == kStatMode0 && ly_ + 1U < kHeight &&
             dot_ >= kDotsPerLine - 2U))
-        : current_mode == kStatMode2;
+        : current_mode == kStatMode2 || cgb_mode2_lead;
     // All enabled STAT sources share one wired-OR line. Keep the previous
     // level across mode/source changes so overlapping sources block a new
     // interrupt until every enabled condition has gone inactive.
@@ -793,26 +824,12 @@ void Ppu::select_sprite(
 }
 
 std::uint16_t Ppu::mode3_penalty() noexcept {
-    if (!uses_dmg_palettes() && (registers_[0] & 0x02U) == 0) {
-        return 0;
-    }
-
-    ScanlineSprites cgb_sprites{};
-    std::size_t cgb_count = 0;
-    if (!uses_dmg_palettes()) {
-        for (std::uint8_t index = 0; index < 40 && cgb_count < cgb_sprites.size(); ++index) {
-            select_sprite(cgb_sprites, cgb_count, index);
-        }
-    }
-    auto& selected = uses_dmg_palettes() ? dmg_sprites_ : cgb_sprites;
-    const auto selected_count = uses_dmg_palettes() ? dmg_sprite_count_ : cgb_count;
-
     // OBJ fetches are scheduled left-to-right, with OAM index as the tie
     // breaker. Multiple objects in the same BG tile do not each pay the
     // background-fetch wait, but still pay the six-dot OBJ fetch cost.
     std::sort(
-        selected.begin(),
-        selected.begin() + static_cast<std::ptrdiff_t>(selected_count),
+        dmg_sprites_.begin(),
+        dmg_sprites_.begin() + static_cast<std::ptrdiff_t>(dmg_sprite_count_),
         [](const Sprite& left, const Sprite& right) {
             return left.x < right.x ||
                    (left.x == right.x && left.index < right.index);
@@ -822,8 +839,8 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
     const int scx = registers_[3];
     int previous_tile = -1;
     std::uint16_t penalty = 0;
-    for (std::size_t index = 0; index < selected_count; ++index) {
-        auto& sprite = selected[index];
+    for (std::size_t index = 0; index < dmg_sprite_count_; ++index) {
+        auto& sprite = dmg_sprites_[index];
         const int oam_x = sprite.x + 8;
         if (oam_x >= 168) {
             continue;
@@ -837,13 +854,11 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
             previous_tile = tile;
         }
         const auto stall = static_cast<std::uint8_t>(6 + wait_dots);
-        if (uses_dmg_palettes()) {
-            // Sprite matching happens in the eight-pixel prelude to LCD
-            // output. Fetching waits for the BG fetcher's drain phase.
-            sprite.match_dot = kMode2Dots + 7 + oam_x + (scx & 7) + penalty;
-            sprite.fetch_dot = sprite.match_dot - 1 + wait_dots;
-            sprite.stall = stall;
-        }
+        // Sprite matching happens in the eight-pixel prelude to LCD
+        // output. Fetching waits for the BG fetcher's drain phase.
+        sprite.match_dot = kMode2Dots + 7 + oam_x + (scx & 7) + penalty;
+        sprite.fetch_dot = sprite.match_dot - 1 + wait_dots;
+        sprite.stall = stall;
         penalty += stall;
         // OBJ matching uses the OAM X coordinate, eight columns ahead
         // of LCD output, while the next BG tile is being fetched.
@@ -851,14 +866,12 @@ std::uint16_t Ppu::mode3_penalty() noexcept {
         if (fetch_column < bg_fetch_.obj_stall.size()) {
             bg_fetch_.obj_stall[fetch_column] += stall;
         }
-        if (uses_dmg_palettes()) {
-            // A fetch pauses the pixel clock at the object's left edge.
-            // Offscreen-left objects delay the first visible column.
-            if (sprite.x < 0) {
-                dmg_output_dot_ += stall;
-            } else {
-                dmg_obj_stall_[sprite.x] += stall;
-            }
+        // A fetch pauses the pixel clock at the object's left edge.
+        // Offscreen-left objects delay the first visible column.
+        if (sprite.x < 0) {
+            dmg_output_dot_ += stall;
+        } else {
+            dmg_obj_stall_[sprite.x] += stall;
         }
     }
     return penalty;
@@ -871,7 +884,7 @@ void Ppu::fetch_dmg_sprite() noexcept {
             return;
         }
         const auto trigger_dot = std::min(sprite.match_dot, sprite.fetch_dot);
-        if (dot_ == trigger_dot && (registers_[0] & 2U) == 0) {
+        if (uses_dmg_palettes() && !cgb_c_timing_ && dot_ == trigger_dot && (registers_[0] & 2U) == 0) {
             release_dmg_obj_stall(sprite.stall, dot_);
             continue;
         }
@@ -887,8 +900,10 @@ void Ppu::fetch_dmg_sprite() noexcept {
         }
         // At the right edge, the rounded Mode 3 boundary can coincide
         // with the last OBJ read.
-        const bool read_high = dot_ == std::min<int>(sprite.fetch_dot + 6, mode3_end_);
-        if (phase != 3 && !read_high) {
+        const auto low_plane_phase = cgb_c_timing_ ? 1 : 3;
+        const auto high_plane_phase = cgb_c_timing_ ? 3 : 6;
+        const bool read_high = dot_ == std::min<int>(sprite.fetch_dot + high_plane_phase, mode3_end_);
+        if (phase != low_plane_phase && !read_high) {
             return;
         }
         // Mode 2 decided visibility. During each VRAM read, LCDC.2 selects
@@ -902,11 +917,18 @@ void Ppu::fetch_dmg_sprite() noexcept {
             ? static_cast<std::uint8_t>((sprite.tile & 0xFEU) | (row >> 3U))
             : sprite.tile;
         const auto offset = tile_row_offset(tile, true, row & 7U);
+        const auto bank = uses_dmg_palettes() ? 0U : (sprite.attributes >> 3U) & 1U;
         if (!read_high) {
-            sprite.low_plane = vram_[0][offset];
+            sprite.low_plane = vram_[bank][offset];
             return;
         }
-        sprite.high_plane = vram_[0][offset + 1U];
+        sprite.high_plane = vram_[bank][offset + 1U];
+        if (cgb_c_timing_) {
+            // The OBJ address is sampled before the fetched byte reaches
+            // the shared tile-data bus at the end of the fetch.
+            cgb_obj_bus_value_ = sprite.high_plane;
+            cgb_obj_bus_dot_ = dot_ + 3;
+        }
         // Stacked sprites can begin the next six-dot fetch on this dot.
     }
 }
@@ -954,7 +976,7 @@ void Ppu::fetch_bg() noexcept {
     // https://ajoneil.github.io/dmg-timing-spec/bg-pipeline/fetcher.html
     auto& fetch = bg_fetch_;
     const auto y = dmg_window_active_ ? window_line_
-                                    : static_cast<std::uint8_t>(ly_ + registers_[2]);
+                                      : static_cast<std::uint8_t>(ly_ + registers_[2]);
     const auto bg_column = (fetch.left + fetch.fine_scroll) / 8;
     if (fetch.stage == BgFetch::Stage::map) {
         const auto map_bit = dmg_window_active_ ? 0x40U : 0x08U;
@@ -964,6 +986,7 @@ void Ppu::fetch_bg() noexcept {
         const auto address = map + (y / 8U) * 32U + (column & 31U);
         fetch.tile = vram_[0][address];
         fetch.tile_attributes = uses_dmg_palettes() ? 0 : vram_[1][address];
+        fetch.tile_y = y & 7U;
         fetch.stage = BgFetch::Stage::low;
         fetch.next_dot += 2;
         return;
@@ -971,16 +994,36 @@ void Ppu::fetch_bg() noexcept {
 
     const auto attrs = fetch.tile_attributes;
     const auto bank = (attrs >> 3U) & 1U;
-    const auto tile_y = (y & 7U) ^ ((attrs & 0x40U) ? 7U : 0U);
-    const auto row = tile_row_offset(fetch.tile, (registers_[0] & 0x10U) != 0, tile_y);
+    // CGB-D/E retain the map fetch's row for both planes; earlier revisions
+    // sample SCY again on each plane read.
+    const auto tile_y = (cgb_latched_bg_y_ ? fetch.tile_y : (y & 7U)) ^
+                        ((attrs & 0x40U) ? 7U : 0U);
+    const bool unsigned_tile = (registers_[0] & 0x10U) != 0;
+    const auto row = tile_row_offset(fetch.tile, unsigned_tile, tile_y);
+    const bool high = fetch.stage == BgFetch::Stage::high;
+    const auto data = vram_[bank][row + high];
+    auto plane = data;
+    if (cgb_c_timing_ && dot_ == cgb_tileset_edge_dot_) {
+        // If LCDC.4 switches at the data read, the tile index can drive
+        // the byte on a falling edge. A rising edge reuses held bus data.
+        if (unsigned_tile) {
+            plane = cgb_last_tile_data_;
+            cgb_tileset_bus_held_ = false;
+        } else if ((fetch.tile & 0x80U) == 0) {
+            plane = fetch.tile;
+            cgb_last_tile_data_ = vram_[bank][tile_row_offset(fetch.tile, true, tile_y) + high];
+            cgb_tileset_bus_held_ = true;
+        }
+    }
     if (fetch.stage == BgFetch::Stage::low) {
-        fetch.low_plane = vram_[bank][row];
+        fetch.low_plane = plane;
         fetch.stage = BgFetch::Stage::high;
         fetch.next_dot += 2;
         return;
     }
 
-    const auto high_plane = vram_[bank][row + 1U];
+    if (cgb_c_timing_ && !cgb_tileset_bus_held_) cgb_last_tile_data_ = data;
+    const auto high_plane = plane;
     for (int pixel = 0; pixel < 8; ++pixel) {
         const int x = fetch.left + pixel;
         if (x >= 0 && x < static_cast<int>(kWidth)) {
@@ -1025,7 +1068,9 @@ void Ppu::start_dmg_window(std::uint8_t wx, std::uint16_t delay) noexcept {
     }
     fetch.window_column = 0;
     fetch.stage = BgFetch::Stage::map;
-    fetch.next_dot = dot_ + 2;
+    // On CGB-C the WX match drives the first window map read without
+    // the extra two dots used by the DMG handoff.
+    fetch.next_dot = dot_ + (cgb_c_timing_ ? 0 : 2);
     fetch.window_restart = true;
     if (fetch.left <= 0) {
         // Offscreen-left OBJ fetches delayed the comparator itself and
@@ -1044,9 +1089,9 @@ void Ppu::tick_dmg_window() noexcept {
     // without restarting the fetcher, so another WX match can start again.
     // https://ajoneil.github.io/dmg-timing-spec/window.html
     const bool match = window_y_triggered_ && dmg_window_x_ == wx_;
-    // Matches at the far right edge cannot refill the shifter before the
-    // visible pixel stream ends.
-    const bool can_start = match && !dmg_window_active_ && wx_ < 162;
+    // CGB can restart the fetcher even for a single window pixel at x=159.
+    const auto last_window_x = model_ == Model::cgb ? 166 : 161;
+    const bool can_start = match && !dmg_window_active_ && wx_ <= last_window_x;
     const bool start = can_start && (registers_[0] & 0x20U) != 0;
     auto& fetch = bg_fetch_;
     const int x = int(wx_) - 7;
@@ -1056,6 +1101,13 @@ void Ppu::tick_dmg_window() noexcept {
     }
     if (start) {
         start_dmg_window(wx_, 0);
+    } else if (cgb_c_timing_ && match && dmg_window_active_ && x >= 0 &&
+               x < static_cast<int>(kWidth) && fetch.stage == BgFetch::Stage::map &&
+               fetch.next_dot == dot_) {
+        // A second WX match while a window tile is being requested puts
+        // a transparent background pixel at the comparator position.
+        fetch.colors[x] = 0;
+        fetch.attributes[x] = 0;
     } else if (model_ == Model::dmg && match && x >= 0 && x < static_cast<int>(kWidth) &&
                ((x - fetch.left) % 8) == 0) {
         // A WX match during the fetcher's drain pulse slips the shifter load
@@ -1082,9 +1134,9 @@ void Ppu::tick_dmg_window() noexcept {
 
 void Ppu::set_mode(std::uint8_t mode, std::uint8_t& requests) noexcept {
     mode_ = mode;
-    if (uses_dmg_palettes() && mode == kStatMode2) {
+    if (mode == kStatMode2) {
         dmg_sprite_count_ = 0;
-        if (cgb_compatibility_mode_) {
+        if (model_ == Model::cgb) {
             window_y_triggered_ = window_y_triggered_ || ly_ == wy_;
         }
         dmg_output_x_ = 0;
@@ -1102,14 +1154,16 @@ void Ppu::sample_dmg_palettes() noexcept {
     // The CPU delivers its palette writes between dot advances, after the
     // preceding LCD clock. Only visible clocks consume an output column.
     dmg_pixel_palettes_[dmg_output_x_] = {bgp_output_, obp0_, obp1_};
-    dmg_pixel_bg_enabled_[dmg_output_x_] = dmg_bg_output_enabled_;
+    dmg_pixel_bg_enabled_[dmg_output_x_] = cgb_c_timing_
+        ? (cgb_layer_gate_ & 1U) != 0 : dmg_bg_output_enabled_;
     dmg_bg_output_enabled_ = (registers_[0] & 1U) != 0;
     // OBJ enable gates the pixel mux independently of the sprite fetch.
     // A falling DMG enable can overlap an already scheduled output clock.
-    dmg_pixel_obj_enabled_[dmg_output_x_] = (registers_[0] & 2U) != 0 || dmg_obj_off_overlap_;
+    const auto obj_gate = cgb_c_timing_ ? cgb_layer_gate_ : registers_[0];
+    dmg_pixel_obj_enabled_[dmg_output_x_] = (obj_gate & 2U) != 0 || dmg_obj_off_overlap_;
     dmg_obj_off_overlap_ = false;
     bgp_output_ = bgp_;
-    if (mode_ == kStatMode0) {
+    if (uses_dmg_palettes() && mode_ == kStatMode0) {
         // Keep the existing STAT/access timing. The last LCD clocks can trail
         // that boundary; their color indices were composed at mode 3 exit.
         shade_dmg_pixel(dmg_output_x_);
@@ -1152,105 +1206,35 @@ void Ppu::render_scanline() noexcept {
     }
 
     const bool native_color = model_ == Model::cgb && !cgb_compatibility_mode_;
-    const bool window_enabled = native_color &&
-                                 (registers_[0] & 0x20U) != 0 && ly_ >= wy_ &&
-                                wx_ <= 166;
-    const int window_left = int(wx_) - 7;
-    const bool unsigned_tiles = (registers_[0] & 0x10U) != 0;
-    const bool window_map_high = (registers_[0] & 0x40U) != 0;
-    bool window_used = false;
-    std::array<std::uint8_t, kWidth> bg_colors{};
-    std::array<std::uint8_t, kWidth> bg_attributes{};
 
     for (std::size_t x = 0; x < kWidth; ++x) {
-        std::uint8_t color = 0;
-        std::uint8_t attributes = 0;
-        bool use_window = false;
-        if (window_enabled && static_cast<int>(x) >= window_left) {
-            use_window = true;
-            window_used = true;
-        }
-        if (uses_dmg_palettes()) {
-            bg_colors[x] = bg_fetch_.colors[x];
-            set_dmg_pixel(x, bg_colors[x], DmgPalette::bg);
-            continue;
-        }
-        if (use_window) {
-            const auto pixel_x = static_cast<std::uint8_t>(static_cast<int>(x) - window_left);
-            const auto pixel_y = window_line_;
-            const auto map_base = window_map_high ? 0x1C00U : 0x1800U;
-            const auto map_offset = static_cast<std::uint16_t>(
-                map_base + (pixel_y / 8U) * 32U + pixel_x / 8U
-            );
-            const auto tile = vram_[0][map_offset];
-            attributes = vram_[1][map_offset];
-            const auto tile_x = (pixel_x & 7U) ^ ((attributes & 0x20U) ? 7U : 0U);
-            const auto tile_y = (pixel_y & 7U) ^ ((attributes & 0x40U) ? 7U : 0U);
-            color = tile_pixel(tile, unsigned_tiles, tile_x, tile_y,
-                               static_cast<std::uint8_t>((attributes >> 3U) & 1U));
-        } else {
-            color = bg_fetch_.colors[x];
-            attributes = bg_fetch_.attributes[x];
-        }
-        bg_colors[x] = color;
-        bg_attributes[x] = attributes;
+        const auto color = bg_fetch_.colors[x];
         if (native_color) {
             write_color_pixel(
                 working_frame_, x, ly_,
-                cgb_color(bg_palette_data_, attributes & 0x07U, color)
+                cgb_color(bg_palette_data_, bg_fetch_.attributes[x] & 0x07U, color)
             );
         } else {
             set_dmg_pixel(x, color, DmgPalette::bg);
         }
     }
-    if (window_used) {
-        ++window_line_;
-    }
-
-    if (native_color && (registers_[0] & 0x02U) == 0) {
-        return;
-    }
-
-    const int height = (registers_[0] & 0x04U) != 0 ? 16 : 8;
-    ScanlineSprites cgb_sprites{};
-    std::size_t cgb_count = 0;
-    if (native_color) {
-        for (std::uint8_t index = 0; index < 40 && cgb_count < cgb_sprites.size(); ++index) {
-            select_sprite(cgb_sprites, cgb_count, index);
-        }
-    }
-    const auto& selected = native_color ? cgb_sprites : dmg_sprites_;
-    const auto selected_count = native_color ? cgb_count : dmg_sprite_fetch_index_;
-
     for (std::size_t x = 0; x < kWidth; ++x) {
-        if (!native_color && !(x < dmg_output_x_
+        if (!(x < dmg_output_x_
                 ? dmg_pixel_obj_enabled_[x] : (registers_[0] & 2U) != 0)) {
             continue;
         }
         const Sprite* winner = nullptr;
         std::uint8_t winner_color = 0;
-        for (std::size_t i = 0; i < selected_count; ++i) {
-            const auto& sprite = selected[i];
+        for (std::size_t i = 0; i < dmg_sprite_fetch_index_; ++i) {
+            const auto& sprite = dmg_sprites_[i];
             if (static_cast<int>(x) < sprite.x || static_cast<int>(x) >= sprite.x + 8) {
                 continue;
             }
-            int row = static_cast<int>(ly_) - sprite.y;
             int column = static_cast<int>(x) - sprite.x;
-            if ((sprite.attributes & 0x40U) != 0) row = height - 1 - row;
             if ((sprite.attributes & 0x20U) != 0) column = 7 - column;
-            std::uint8_t tile = sprite.tile;
-            if (height == 16) {
-                tile &= 0xFEU;
-                tile = static_cast<std::uint8_t>(tile + row / 8);
-                row %= 8;
-            }
-            const auto color = !native_color
-                ? static_cast<std::uint8_t>(((sprite.low_plane >> (7 - column)) & 1U) |
-                                            (((sprite.high_plane >> (7 - column)) & 1U) << 1U))
-                : tile_pixel(tile, true, static_cast<std::uint8_t>(column),
-                                          static_cast<std::uint8_t>(row),
-                                          static_cast<std::uint8_t>(
-                                              (sprite.attributes >> 3U) & 1U));
+            const auto bit = 7 - column;
+            const auto color = static_cast<std::uint8_t>(((sprite.low_plane >> bit) & 1U) |
+                                    (((sprite.high_plane >> bit) & 1U) << 1U));
             if (color == 0) {
                 continue;
             }
@@ -1267,9 +1251,11 @@ void Ppu::render_scanline() noexcept {
         if (winner == nullptr) {
             continue;
         }
+        const bool bg_at_pixel = x < dmg_output_x_
+            ? dmg_pixel_bg_enabled_[x] : (registers_[0] & 1U) != 0;
         if (native_color) {
-            if ((registers_[0] & 0x01U) != 0 && bg_colors[x] != 0 &&
-                ((bg_attributes[x] & 0x80U) != 0 ||
+            if (bg_at_pixel && bg_fetch_.colors[x] != 0 &&
+                ((bg_fetch_.attributes[x] & 0x80U) != 0 ||
                  (winner->attributes & 0x80U) != 0)) {
                 continue;
             }
@@ -1282,9 +1268,7 @@ void Ppu::render_scanline() noexcept {
                 )
             );
         } else {
-            const bool bg_at_pixel = x < dmg_output_x_
-                ? dmg_pixel_bg_enabled_[x] : (registers_[0] & 1U) != 0;
-            if ((winner->attributes & 0x80U) != 0 && bg_colors[x] != 0 && bg_at_pixel) {
+            if ((winner->attributes & 0x80U) != 0 && bg_fetch_.colors[x] != 0 && bg_at_pixel) {
                 continue;
             }
             const bool second_palette = (winner->attributes & 0x10U) != 0;
@@ -1315,21 +1299,6 @@ void Ppu::write_pixel(
     frame[offset + 1U] = value;
     frame[offset + 2U] = value;
     frame[offset + 3U] = 255;
-}
-
-std::uint8_t Ppu::tile_pixel(
-    std::uint8_t tile,
-    bool unsigned_tiles,
-    std::uint8_t x,
-    std::uint8_t y,
-    std::uint8_t bank
-) const noexcept {
-    const auto row = tile_row_offset(tile, unsigned_tiles, y);
-    const auto bit = static_cast<std::uint8_t>(7U - x);
-    return static_cast<std::uint8_t>(
-        ((vram_[bank & 1U][row] >> bit) & 1U) |
-        (((vram_[bank & 1U][row + 1U] >> bit) & 1U) << 1U)
-    );
 }
 
 std::uint8_t Ppu::palette_shade(std::uint8_t palette, std::uint8_t color) noexcept {

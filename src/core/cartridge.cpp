@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/cartridge.hpp"
 
 #include <algorithm>
@@ -98,6 +100,12 @@ bool parse_mapper(
         mapper = MapperType::mbc2;
         battery = true;
         return true;
+    case 0x0B:
+    case 0x0C:
+    case 0x0D:
+        mapper = MapperType::mmm01;
+        battery = code == 0x0D;
+        return true;
     case 0x0F:
         mapper = MapperType::mbc3;
         battery = true;
@@ -141,12 +149,36 @@ bool parse_mapper(
         mapper = MapperType::mbc5;
         battery = true;
         return true;
+    case 0xFC:
+        mapper = MapperType::pocket_camera;
+        battery = true;
+        return true;
+    case 0xFD:
+        mapper = MapperType::tama5;
+        battery = rtc = true;
+        return true;
+    case 0xFE:
+        mapper = MapperType::huc3;
+        battery = rtc = true;
+        return true;
+    case 0xFF:
+        mapper = MapperType::huc1;
+        battery = true;
+        return true;
+    case 0x20:
+        mapper = MapperType::mbc6;
+        battery = true;
+        return true;
+    case 0x22:
+        mapper = MapperType::mbc7;
+        battery = true;
+        return true;
     default:
         return false;
     }
 }
 
-std::string read_title(const std::vector<std::uint8_t>& rom, std::uint8_t cgb_flag) {
+std::string read_title(std::span<const std::uint8_t> rom, std::uint8_t cgb_flag) {
     const std::size_t title_end = (cgb_flag & 0x80U) != 0 ? 0x143U : 0x144U;
     std::string title;
     for (std::size_t i = 0x134; i < title_end; ++i) {
@@ -163,7 +195,7 @@ std::string read_title(const std::vector<std::uint8_t>& rom, std::uint8_t cgb_fl
     return title.empty() ? "Untitled Game" : title;
 }
 
-bool verify_header_checksum(const std::vector<std::uint8_t>& rom) {
+bool verify_header_checksum(std::span<const std::uint8_t> rom) {
     std::uint8_t checksum = 0;
     for (std::size_t address = 0x134; address <= 0x14C; ++address) {
         checksum = static_cast<std::uint8_t>(
@@ -171,6 +203,21 @@ bool verify_header_checksum(const std::vector<std::uint8_t>& rom) {
         );
     }
     return checksum == rom[0x14D];
+}
+
+bool is_mmm01_type(std::uint8_t code) {
+    return code >= 0x0B && code <= 0x0D;
+}
+
+bool is_mbc3_family(MapperType mapper) {
+    return mapper == MapperType::mbc3 || mapper == MapperType::mbc30;
+}
+
+bool has_mmm01_menu(std::span<const std::uint8_t> bank, std::size_t rom_size) {
+    return is_mmm01_type(bank[0x147]) &&
+           declared_rom_size(bank[0x148]) == rom_size &&
+           std::equal(kNintendoLogo.begin(), kNintendoLogo.end(), bank.begin() + 0x104) &&
+           verify_header_checksum(bank);
 }
 
 bool has_mbc1_multicart_header(const std::vector<std::uint8_t>& rom) {
@@ -201,7 +248,8 @@ bool has_mbc1_multicart_header(const std::vector<std::uint8_t>& rom) {
 bool Cartridge::load(
     const std::filesystem::path& path,
     Cartridge& result,
-    std::string& error
+    std::string& error,
+    MapperOverride mapper_override
 ) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -236,8 +284,17 @@ bool Cartridge::load(
         return false;
     }
 
-    const auto rom_size_code = rom[0x148];
-    const auto expected_rom_size = declared_rom_size(rom_size_code);
+    const bool force_mbc_less_multicart = mapper_override == MapperOverride::m161 ||
+                                          mapper_override == MapperOverride::wisdom_tree;
+    auto image = std::span<const std::uint8_t>(rom);
+    if (!force_mbc_less_multicart && rom.size() >= 2 * kRomBankSize &&
+        rom.size() % (2 * kRomBankSize) == 0 &&
+        has_mmm01_menu(image.last(2 * kRomBankSize), rom.size())) {
+        image = image.last(2 * kRomBankSize);
+    }
+    const auto rom_size_code = image[0x148];
+    const auto expected_rom_size = force_mbc_less_multicart
+        ? rom.size() : declared_rom_size(rom_size_code);
     if (expected_rom_size == 0) {
         error = "ROM uses an unsupported or invalid ROM-size code";
         return false;
@@ -246,19 +303,27 @@ bool Cartridge::load(
         error = "ROM file is shorter than the size declared in its cartridge header";
         return false;
     }
-    rom.resize(expected_rom_size);
-
     CartridgeHeader header;
-    header.type_code = rom[0x147];
+    header.type_code = image[0x147];
     header.rom_size_code = rom_size_code;
-    header.ram_size_code = rom[0x149];
-    header.cgb_flag = rom[0x143];
+    header.ram_size_code = image[0x149];
+    header.cgb_flag = image[0x143];
     header.declared_rom_size = expected_rom_size;
     header.ram_size = declared_ram_size(header.ram_size_code);
-    header.title = read_title(rom, header.cgb_flag);
-    header.header_checksum_valid = verify_header_checksum(rom);
+    header.title = read_title(image, header.cgb_flag);
+    header.header_checksum_valid = verify_header_checksum(image);
 
-    if (!parse_mapper(
+    if (force_mbc_less_multicart) {
+        const auto limit = mapper_override == MapperOverride::m161 ? 8U : 256U;
+        const auto bank_size = 2 * kRomBankSize;
+        if (rom.size() < bank_size || rom.size() % bank_size != 0 ||
+            rom.size() / bank_size > limit) {
+            error = "Selected multicart mapper requires whole 32 KiB ROM banks within its capacity";
+            return false;
+        }
+        header.mapper = mapper_override == MapperOverride::m161
+            ? MapperType::m161 : MapperType::wisdom_tree;
+    } else if (!parse_mapper(
             header.type_code,
             header.mapper,
             header.battery_backed,
@@ -269,6 +334,41 @@ bool Cartridge::load(
         error.push_back(digits[(header.type_code >> 4U) & 0x0FU]);
         error.push_back(digits[header.type_code & 0x0FU]);
         return false;
+    }
+
+    if (header.mapper == MapperType::rom_only) {
+        const auto padding = std::span<const std::uint8_t>(rom).subspan(expected_rom_size);
+        const auto uniform_padding = [&](std::uint8_t byte) {
+            return std::all_of(padding.begin(), padding.end(), [byte](auto value) { return value == byte; });
+        };
+        if (expected_rom_size > 2U * kRomBankSize ||
+            (!uniform_padding(0) && !uniform_padding(0xFF))) {
+            error = "ROM-only header cannot map this image; select the mapper for a known multicart";
+            return false;
+        }
+    }
+    const bool menu_at_start = image.data() == rom.data();
+    rom.resize(expected_rom_size);
+    if (header.mapper == MapperType::mmm01 &&
+        (rom.size() < 2 * kRomBankSize || rom.size() % (2 * kRomBankSize) != 0)) {
+        error = "MMM01 cartridges require whole 32 KiB ROM banks";
+        return false;
+    }
+    if (header.mapper == MapperType::mmm01 && menu_at_start) {
+        // Some dumpers put the power-on menu first. Normalize the menu to
+        // the last 32 KiB, where the unmapped chip exposes it at reset.
+        std::rotate(rom.begin(), rom.begin() + 2 * kRomBankSize, rom.end());
+    }
+    if (mapper_override == MapperOverride::mbc30 && header.mapper != MapperType::mbc3) {
+        error = "The MBC30 override requires an MBC3 cartridge header";
+        return false;
+    }
+    if (header.mapper == MapperType::mbc3 &&
+        (mapper_override == MapperOverride::mbc30 ||
+         header.declared_rom_size == 4 * 1024 * 1024 ||
+         ((header.type_code == 0x10 || header.type_code == 0x12 ||
+           header.type_code == 0x13) && header.ram_size == 64 * 1024))) {
+        header.mapper = MapperType::mbc30;
     }
 
     if (header.mapper == MapperType::mbc2) {
@@ -282,20 +382,27 @@ bool Cartridge::load(
         header.type_code == 0x10 || header.type_code == 0x12 ||
         header.type_code == 0x13 ||
         header.type_code == 0x1A || header.type_code == 0x1B ||
-        header.type_code == 0x1D || header.type_code == 0x1E;
-    if (!cartridge_has_ram) {
+        header.type_code == 0x1D || header.type_code == 0x1E ||
+        header.type_code == 0x0C || header.type_code == 0x0D ||
+        header.type_code == 0xFE || header.type_code == 0xFF;
+    if (!cartridge_has_ram || force_mbc_less_multicart) {
         header.ram_size = 0;
     }
-
-    if (header.mapper == MapperType::rom_only && rom.size() > 2U * kRomBankSize) {
-        error = "ROM-only cartridges cannot address more than 32 KiB";
-        return false;
+    if (header.mapper == MapperType::mbc7) {
+        header.ram_size = detail::Mbc7::kStorageBytes;
+    } else if (header.mapper == MapperType::mbc6) {
+        header.ram_size = detail::Mbc6::kRamBytes;
+    } else if (header.mapper == MapperType::pocket_camera) {
+        header.ram_size = detail::PocketCamera::kRamBytes;
+    } else if (header.mapper == MapperType::tama5) {
+        header.ram_size = detail::Tama5::kRamBytes;
     }
 
     Cartridge loaded;
     loaded.header_ = std::move(header);
     loaded.rom_ = std::move(rom);
     loaded.ram_.resize(loaded.header_.ram_size, 0xFF);
+    if (loaded.header_.mapper == MapperType::mbc6) loaded.mbc6_.initialize();
     loaded.mbc1_multicart_ =
         loaded.header_.mapper == MapperType::mbc1 &&
         loaded.header_.declared_rom_size >= 1024U * 1024U &&
@@ -327,6 +434,7 @@ const CartridgeHeader& Cartridge::header() const noexcept {
 }
 
 std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
+    if (header_.mapper == MapperType::mbc6) return mbc6_.read(address, rom_, ram_);
     if (address < 0x8000U) {
         const auto bank = selected_rom_bank(address);
         const auto offset = bank * kRomBankSize + (address % kRomBankSize);
@@ -334,10 +442,20 @@ std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
     }
 
     if (address >= 0xA000U && address <= 0xBFFFU) {
-        if (header_.mapper == MapperType::mbc3) {
-            if (!ram_enabled_) {
-                return 0xFF;
-            }
+        if (header_.mapper == MapperType::mbc7) return mbc7_.read(address);
+        if (header_.mapper == MapperType::tama5) return tama5_.read(address);
+        if (header_.mapper == MapperType::pocket_camera) {
+            if ((camera_.ram_select & 0x10U) != 0) return camera_.read_register(address);
+            if (camera_.busy()) return 0;
+        }
+        if (header_.mapper == MapperType::huc3 && huc3_.mode != 0 && huc3_.mode != 0xAU) {
+            return huc3_.read_io(infrared_input_);
+        }
+        if (!ram_accessible()) return 0xFF;
+        if (header_.mapper == MapperType::huc1 && huc1_ir_mode_) {
+            return infrared_input_ ? 0xC1 : 0xC0;
+        }
+        if (is_mbc3_family(header_.mapper)) {
             if (mbc3_ram_rtc_select_ >= 0x08U &&
                 mbc3_ram_rtc_select_ <= 0x0CU) {
                 if (!header_.rtc_backed) {
@@ -348,17 +466,11 @@ std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
                     : mbc3_rtc_;
                 return registers[mbc3_ram_rtc_select_ - 0x08U];
             }
-            if (mbc3_ram_rtc_select_ > 0x03U || ram_.empty()) {
+            if (mbc3_ram_rtc_select_ > (header_.mapper == MapperType::mbc30 ? 7U : 3U)) {
                 return 0xFF;
             }
         }
-        if (ram_.empty() ||
-            ((header_.mapper == MapperType::mbc1 ||
-              header_.mapper == MapperType::mbc2 ||
-              header_.mapper == MapperType::mbc3 ||
-              header_.mapper == MapperType::mbc5) && !ram_enabled_)) {
-            return 0xFF;
-        }
+        if (ram_.empty()) return 0xFF;
         if (header_.mapper == MapperType::mbc2) {
             const auto value = ram_[(address - 0xA000U) & 0x01FFU];
             return static_cast<std::uint8_t>(0xF0U | (value & 0x0FU));
@@ -372,11 +484,60 @@ std::uint8_t Cartridge::read(std::uint16_t address) const noexcept {
 }
 
 void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
-    if (header_.mapper == MapperType::mbc3 && address < 0x8000U) {
+    if (header_.mapper == MapperType::tama5) {
+        tama5_.write(address, value, ram_);
+        return;
+    }
+    if (header_.mapper == MapperType::mbc6) {
+        mbc6_.write(address, value, ram_);
+        return;
+    }
+    if (header_.mapper == MapperType::mbc7) {
+        mbc7_.write(address, value, ram_);
+        return;
+    }
+    if (address < 0x8000U) {
+        switch (header_.mapper) {
+        case MapperType::mmm01:
+            write_mmm01(address, value);
+            return;
+        case MapperType::m161:
+            if (!multicart_bank_locked_) {
+                multicart_bank_ = value & 7U;
+                multicart_bank_locked_ = true;
+            }
+            return;
+        case MapperType::wisdom_tree:
+            multicart_bank_ = static_cast<std::uint8_t>(address);
+            return;
+        case MapperType::huc1:
+            if (address < 0x2000U) {
+                huc1_ir_mode_ = value == 0x0EU;
+            } else if (address < 0x4000U) {
+                huc1_rom_bank_ = value & 0x3FU;
+            } else if (address < 0x6000U) {
+                huc1_ram_bank_ = value & 3U;
+            }
+            return;
+        case MapperType::huc3:
+            if (address < 0x2000U) huc3_.mode = value & 0xFU;
+            else if (address < 0x4000U) huc3_.rom_bank = value & 0x7FU;
+            else if (address < 0x6000U) huc3_.ram_bank = value & 3U;
+            return;
+        case MapperType::pocket_camera:
+            if (address < 0x2000U) camera_.ram_write_enabled = (value & 0xFU) == 0xAU;
+            else if (address < 0x4000U) camera_.rom_bank = value & 0x3FU;
+            else if (address < 0x6000U) camera_.ram_select = value & 0x1FU;
+            return;
+        default:
+            break;
+        }
+    }
+    if (is_mbc3_family(header_.mapper) && address < 0x8000U) {
         if (address < 0x2000U) {
             ram_enabled_ = (value & 0x0FU) == 0x0AU;
         } else if (address < 0x4000U) {
-            mbc3_rom_bank_ = value & 0x7FU;
+            mbc3_rom_bank_ = value & (header_.mapper == MapperType::mbc30 ? 0xFFU : 0x7FU);
             if (mbc3_rom_bank_ == 0) {
                 mbc3_rom_bank_ = 1;
             }
@@ -441,10 +602,23 @@ void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
     }
 
     if (address >= 0xA000U && address <= 0xBFFFU) {
-        if (header_.mapper == MapperType::mbc3) {
-            if (!ram_enabled_) {
+        if (header_.mapper == MapperType::huc3 && huc3_.mode != 0xAU) {
+            huc3_.write_io(value, infrared_emitting_);
+            return;
+        }
+        if (header_.mapper == MapperType::pocket_camera) {
+            if ((camera_.ram_select & 0x10U) != 0) {
+                camera_.write_register(address, value);
                 return;
             }
+            if (camera_.busy() || !camera_.ram_write_enabled) return;
+        }
+        if (!ram_accessible()) return;
+        if (header_.mapper == MapperType::huc1 && huc1_ir_mode_) {
+            infrared_emitting_ = (value & 1U) != 0;
+            return;
+        }
+        if (is_mbc3_family(header_.mapper)) {
             if (mbc3_ram_rtc_select_ >= 0x08U &&
                 mbc3_ram_rtc_select_ <= 0x0CU) {
                 if (!header_.rtc_backed) {
@@ -457,17 +631,11 @@ void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
                 }
                 return;
             }
-            if (mbc3_ram_rtc_select_ > 0x03U || ram_.empty()) {
+            if (mbc3_ram_rtc_select_ > (header_.mapper == MapperType::mbc30 ? 7U : 3U)) {
                 return;
             }
         }
         if (ram_.empty()) {
-            return;
-        }
-        if ((header_.mapper == MapperType::mbc1 ||
-             header_.mapper == MapperType::mbc2 ||
-             header_.mapper == MapperType::mbc3 ||
-             header_.mapper == MapperType::mbc5) && !ram_enabled_) {
             return;
         }
         if (header_.mapper == MapperType::mbc2) {
@@ -480,7 +648,62 @@ void Cartridge::write(std::uint16_t address, std::uint8_t value) noexcept {
     }
 }
 
-void Cartridge::tick(std::uint32_t t_cycles) noexcept {
+bool Cartridge::ram_accessible() const noexcept {
+    if (header_.mapper == MapperType::mmm01 && !mmm01_.mapped) return false;
+    return header_.mapper == MapperType::rom_only || header_.mapper == MapperType::huc1 ||
+           header_.mapper == MapperType::huc3 || header_.mapper == MapperType::pocket_camera ||
+           ram_enabled_;
+}
+
+void Cartridge::write_mmm01(std::uint16_t address, std::uint8_t value) noexcept {
+    if (address < 0x2000U) {
+        ram_enabled_ = (value & 0x0FU) == 0x0AU;
+        if (!mmm01_.mapped) {
+            mmm01_.ram_mask = (value >> 4U) & 3U;
+            mmm01_.mapped = (value & 0x40U) != 0;
+        }
+    } else if (address < 0x4000U) {
+        mmm01_.rom_low = (mmm01_.rom_low & mmm01_.rom_mask) |
+                         (value & ~mmm01_.rom_mask & 0x1FU);
+        if (!mmm01_.mapped) mmm01_.rom_mid = (value >> 5U) & 3U;
+    } else if (address < 0x6000U) {
+        mmm01_.ram_low = (mmm01_.ram_low & mmm01_.ram_mask) |
+                         (value & ~mmm01_.ram_mask & 3U);
+        if (!mmm01_.mapped) {
+            mmm01_.ram_high = (value >> 2U) & 3U;
+            mmm01_.rom_high = (value >> 4U) & 3U;
+            mmm01_.mode_locked = (value & 0x40U) != 0;
+        }
+    } else {
+        if (!mmm01_.mode_locked) mmm01_.banking_mode = (value & 1U) != 0;
+        if (!mmm01_.mapped) {
+            mmm01_.rom_mask = (value >> 1U) & 0x1EU;
+            mmm01_.multiplex = (value & 0x40U) != 0;
+        }
+    }
+}
+
+void Cartridge::tick(std::uint32_t t_cycles, bool double_speed) noexcept {
+    if (header_.mapper == MapperType::tama5) {
+        tama5_.tick(t_cycles);
+        return;
+    }
+    if (header_.mapper == MapperType::pocket_camera) {
+        camera_.tick(std::uint64_t{t_cycles} * (double_speed ? 2U : 1U), ram_);
+        return;
+    }
+    if (header_.mapper == MapperType::huc3) {
+        huc3_.tick(t_cycles);
+        return;
+    }
+    if (header_.mapper == MapperType::mbc6) {
+        mbc6_.tick(t_cycles);
+        return;
+    }
+    if (header_.mapper == MapperType::mbc7) {
+        mbc7_.tick(t_cycles, ram_);
+        return;
+    }
     if (!header_.rtc_backed || (mbc3_rtc_[4] & 0x40U) != 0) {
         return;
     }
@@ -506,7 +729,12 @@ std::uint64_t Cartridge::rom_identifier() const noexcept {
 std::vector<std::uint8_t> Cartridge::battery_data() const {
     if (!header_.battery_backed) return {};
     auto data = ram_;
-    if (header_.rtc_backed) {
+    if (header_.mapper == MapperType::mbc6) mbc6_.append_persistent(data);
+    if (header_.mapper == MapperType::huc3) {
+        huc3_.append_persistent(data);
+    } else if (header_.mapper == MapperType::tama5) {
+        tama5_.append_persistent(data);
+    } else if (header_.rtc_backed) {
         data.insert(data.end(), mbc3_rtc_.begin(), mbc3_rtc_.end());
         for (unsigned shift = 0; shift < 32; shift += 8) {
             data.push_back(static_cast<std::uint8_t>(mbc3_rtc_cycle_remainder_ >> shift));
@@ -528,9 +756,16 @@ bool Cartridge::import_battery_ram(std::span<const std::uint8_t> data) noexcept 
 
 bool Cartridge::restore_battery_data(std::span<const std::uint8_t> data) noexcept {
     const auto ram_size = ram_.size();
-    if (!header_.battery_backed ||
-        data.size() != ram_size + (header_.rtc_backed ? 9 : 0)) return false;
-    if (header_.rtc_backed) {
+    if (!header_.battery_backed || data.size() < ram_size) return false;
+    if (header_.mapper == MapperType::mbc6) {
+        if (!mbc6_.restore_persistent(data.subspan(ram_size))) return false;
+    } else if (header_.mapper == MapperType::huc3) {
+        if (!huc3_.restore_persistent(data.subspan(ram_size))) return false;
+    } else if (header_.mapper == MapperType::tama5) {
+        if (!tama5_.restore_persistent(data.subspan(ram_size))) return false;
+    } else if (data.size() != ram_size + (header_.rtc_backed ? 9 : 0)) {
+        return false;
+    } else if (header_.rtc_backed) {
         const auto rtc = data.subspan(ram_size);
         std::uint32_t fraction = 0;
         for (unsigned i = 0; i < 4; ++i) {
@@ -550,6 +785,14 @@ bool Cartridge::restore_battery_data(std::span<const std::uint8_t> data) noexcep
 }
 
 void Cartridge::advance_rtc_seconds(std::uint64_t seconds) noexcept {
+    if (header_.mapper == MapperType::tama5) {
+        tama5_.advance_seconds(seconds);
+        return;
+    }
+    if (header_.mapper == MapperType::huc3) {
+        huc3_.advance_seconds(seconds);
+        return;
+    }
     if (!header_.rtc_backed || (mbc3_rtc_[4] & 0x40U) != 0) return;
     const auto advance_counter = [](std::uint8_t& counter, std::uint64_t ticks,
                                     unsigned rollover, unsigned capacity) {
@@ -585,7 +828,7 @@ std::vector<std::uint8_t>& Cartridge::ram() noexcept {
 }
 
 bool Cartridge::rumble_active() const noexcept {
-    return rumble_active_;
+    return header_.mapper == MapperType::mbc7 ? mbc7_.rumbling() : rumble_active_;
 }
 
 std::size_t Cartridge::rom_bank_count() const noexcept {
@@ -599,11 +842,39 @@ std::size_t Cartridge::selected_rom_bank(std::uint16_t address) const noexcept {
     if (header_.mapper == MapperType::mbc2) {
         return address < 0x4000U ? 0U : mbc2_rom_bank_ % rom_bank_count();
     }
-    if (header_.mapper == MapperType::mbc3) {
+    if (is_mbc3_family(header_.mapper)) {
         return address < 0x4000U ? 0U : mbc3_rom_bank_ % rom_bank_count();
     }
     if (header_.mapper == MapperType::mbc5) {
         return address < 0x4000U ? 0U : mbc5_rom_bank_ % rom_bank_count();
+    }
+    if (header_.mapper == MapperType::mbc7) {
+        return address < 0x4000U ? 0U : mbc7_.bank() % rom_bank_count();
+    }
+    if (header_.mapper == MapperType::m161 || header_.mapper == MapperType::wisdom_tree) {
+        return (2U * multicart_bank_ + (address >> 14U)) % rom_bank_count();
+    }
+    if (header_.mapper == MapperType::huc1) {
+        return address < 0x4000U ? 0U : huc1_rom_bank_ % rom_bank_count();
+    }
+    if (header_.mapper == MapperType::huc3) {
+        return address < 0x4000U ? 0U : huc3_.rom_bank % rom_bank_count();
+    }
+    if (header_.mapper == MapperType::pocket_camera) {
+        return address < 0x4000U ? 0U : camera_.rom_bank % rom_bank_count();
+    }
+    if (header_.mapper == MapperType::tama5) {
+        return address < 0x4000U ? 0U : tama5_.bank() % rom_bank_count();
+    }
+    if (header_.mapper == MapperType::mmm01) {
+        if (!mmm01_.mapped) return rom_bank_count() - 2 + (address >> 14U);
+        const bool upper = address >= 0x4000U;
+        const auto low = upper ? (mmm01_.rom_low |
+            ((mmm01_.rom_low & ~mmm01_.rom_mask) == 0 ? 1U : 0U)) :
+            (mmm01_.rom_low & mmm01_.rom_mask);
+        const auto mid = !mmm01_.multiplex ? mmm01_.rom_mid :
+            (upper || mmm01_.banking_mode ? mmm01_.ram_low : mmm01_.ram_low & mmm01_.ram_mask);
+        return ((mmm01_.rom_high << 7U) | (mid << 5U) | low) % rom_bank_count();
     }
 
     const auto low = mbc1_rom_low5_ == 0 ? 1U : mbc1_rom_low5_;
@@ -622,8 +893,18 @@ std::size_t Cartridge::selected_ram_bank() const noexcept {
     if (header_.mapper == MapperType::mbc5) {
         return mbc5_ram_bank_;
     }
-    if (header_.mapper == MapperType::mbc3) {
+    if (is_mbc3_family(header_.mapper)) {
         return mbc3_ram_rtc_select_;
+    }
+    if (header_.mapper == MapperType::huc1) {
+        return huc1_ram_bank_;
+    }
+    if (header_.mapper == MapperType::huc3) return huc3_.ram_bank;
+    if (header_.mapper == MapperType::pocket_camera) return camera_.ram_select & 0xFU;
+    if (header_.mapper == MapperType::mmm01) {
+        const auto low = mmm01_.multiplex ? mmm01_.rom_mid :
+            (mmm01_.banking_mode ? mmm01_.ram_low : mmm01_.ram_low & mmm01_.ram_mask);
+        return (mmm01_.ram_high << 2U) | low;
     }
     if (header_.mapper == MapperType::mbc1) {
         return mbc1_ram_mode_ ? static_cast<std::size_t>(mbc1_bank_high2_) : 0U;

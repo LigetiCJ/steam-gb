@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #include "steamgb/cartridge.hpp"
 #include "steamgb/cpu.hpp"
 #include "steamgb/memory_bus.hpp"
@@ -50,22 +52,36 @@ bool write_ppm(
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 4 && argc != 6) {
+    const auto usage = [] {
         std::cerr << "Usage: steamgb-render-rom-frame <rom.gb|rom.gbc> "
-                     "<frame-count|breakpoint> <output.ppm> [--model dmg|cgb]\n";
+                     "<frame-count|breakpoint> <output.ppm> "
+                     "[--model dmg|cgb] [--cgb-revision cgb0|cgbABCDE|cgbD]\n";
         return 2;
-    }
+    };
+    if (argc < 4 || argc > 8 || (argc % 2) != 0) return usage();
     auto model = steamgb::Model::dmg;
-    if (argc == 6) {
-        const std::string model_option(argv[4]);
-        const std::string model_name(argv[5]);
-        if (model_option != "--model" ||
-            (model_name != "dmg" && model_name != "cgb")) {
-            std::cerr << "Model must be selected as --model dmg|cgb.\n";
-            return 2;
+    auto revision = steamgb::CgbRevision::cgb_abcde;
+    bool model_selected = false;
+    bool revision_selected = false;
+    for (int i = 4; i < argc; i += 2) {
+        const std::string_view option(argv[i]);
+        const std::string_view value(argv[i + 1]);
+        if (option == "--model" && !model_selected) {
+            if (value == "dmg") model = steamgb::Model::dmg;
+            else if (value == "cgb") model = steamgb::Model::cgb;
+            else return usage();
+            model_selected = true;
+        } else if (option == "--cgb-revision" && !revision_selected) {
+            if (value == "cgb0") revision = steamgb::CgbRevision::cgb0;
+            else if (value == "cgbABCDE") revision = steamgb::CgbRevision::cgb_abcde;
+            else if (value == "cgbD") revision = steamgb::CgbRevision::cgb_d;
+            else return usage();
+            revision_selected = true;
+        } else {
+            return usage();
         }
-        model = model_name == "cgb" ? steamgb::Model::cgb : steamgb::Model::dmg;
     }
+    if (revision_selected && model != steamgb::Model::cgb) return usage();
 
     std::uint32_t requested_frames = 0;
     const bool capture_breakpoint = std::string_view(argv[2]) == "breakpoint";
@@ -88,7 +104,7 @@ int main(int argc, char** argv) {
 
     const bool compatibility = model == steamgb::Model::cgb &&
                                (cartridge.header().cgb_flag & 0x80U) == 0;
-    steamgb::MemoryBus bus(cartridge, model, compatibility);
+    steamgb::MemoryBus bus(cartridge, model, compatibility, revision);
     steamgb::Cpu cpu;
     if (compatibility) cpu.reset_cgb_compatibility(cartridge.cgb_compatibility_title_checksum());
     else if (model == steamgb::Model::cgb) cpu.reset_cgb();

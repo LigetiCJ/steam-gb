@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include "steamgb/apu.hpp"
@@ -12,12 +14,6 @@
 #include <vector>
 
 namespace steamgb {
-
-/// CGB CPU revisions with distinct documented Mooneye DIV handoff behavior.
-enum class CgbRevision : std::uint8_t {
-    cgb0,
-    cgb_abcde,
-};
 
 /// A model-selectable memory map implementing the CPU's CpuBus interface.
 ///
@@ -91,6 +87,10 @@ public:
     /// Clock one bit of a pending external-clock serial transfer.
     /// Returns true when this edge completes the transfer.
     [[nodiscard]] bool clock_serial_external(bool incoming_bit = true);
+    void set_infrared_input(bool light) noexcept { infrared_input_ = light; }
+    [[nodiscard]] bool infrared_emitting() const noexcept {
+        return model_ == Model::cgb && !cgb_compatibility_mode_ && (io_[0x56] & 1U) != 0;
+    }
 
     /// Set or clear an input button. JOYP reports pressed buttons as zero.
     void set_joypad_button(JoypadButton button, bool pressed) noexcept;
@@ -104,6 +104,7 @@ private:
     bool cgb_compatibility_mode_{};
     /// Retained for device-specific post-boot initialization (including APU).
     CgbRevision cgb_revision_{CgbRevision::cgb_abcde};
+    bool infrared_input_{};
     Ppu ppu_;
     Apu apu_{};
     SerialPort serial_{};

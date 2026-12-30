@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+
 #pragma once
 
 #include <array>
@@ -12,9 +14,15 @@ enum class Model : std::uint8_t {
     cgb,
 };
 
+enum class CgbRevision : std::uint8_t {
+    cgb0,
+    cgb_abcde, // Shared DIV handoff; uses the CPU CGB-C raster profile.
+    cgb_d,     // CGB-D/E share the BG row latch.
+};
+
 /// Models the LCD-enable startup phase, fine-SCX scrolling, OBJ fetch
-/// penalties, live background fetches, monochrome window fetches, and live
-/// palette sampling. Object composition still uses a scanline snapshot.
+/// penalties, live background/window and OBJ fetches, and palette sampling.
+/// Fetched pixels are composed at the end of mode 3.
 /// STAT reads carry a four-dot cycle context and CPU writes can carry their T4F
 /// phase for edge-sensitive bus behavior.
 class Ppu final {
@@ -51,7 +59,8 @@ public:
     };
 
     explicit Ppu(Model model = Model::dmg,
-                 bool cgb_compatibility_mode = false) noexcept;
+                 bool cgb_compatibility_mode = false,
+                 CgbRevision revision = CgbRevision::cgb_abcde) noexcept;
     enum class OamAccess : std::uint8_t { none, read, write, read_write };
     void cpu_oam_bus_access(OamAccess access) noexcept;
 
@@ -106,6 +115,8 @@ public:
 private:
     Model model_{Model::dmg};
     bool cgb_compatibility_mode_{};
+    bool cgb_latched_bg_y_{};
+    bool cgb_c_timing_{};
     [[nodiscard]] bool uses_dmg_palettes() const noexcept {
         return model_ == Model::dmg || cgb_compatibility_mode_;
     }
@@ -187,6 +198,7 @@ private:
         std::uint8_t tile{};
         std::uint8_t low_plane{};
         std::uint8_t tile_attributes{};
+        std::uint8_t tile_y{};
         bool window_restart{};
     } bg_fetch_;
     bool dmg_window_active_{};
@@ -202,6 +214,13 @@ private:
     std::uint8_t bgp_output_{0xFC};
     bool dmg_bg_output_enabled_{true};
     bool dmg_obj_off_overlap_{};
+    std::uint8_t cgb_layer_gate_{1};
+    std::uint8_t cgb_layer_gate_delay_{};
+    std::uint8_t cgb_last_tile_data_{};
+    bool cgb_tileset_bus_held_{};
+    std::uint16_t cgb_tileset_edge_dot_{};
+    std::uint8_t cgb_obj_bus_value_{};
+    std::uint16_t cgb_obj_bus_dot_{};
     Frame frame_{};
     Frame working_frame_{};
     bool frame_ready_{};
@@ -225,9 +244,6 @@ private:
     void clear_frame(Frame& frame) noexcept;
     void write_pixel(Frame& frame, std::size_t x, std::size_t y,
                      std::uint8_t shade) const noexcept;
-    [[nodiscard]] std::uint8_t tile_pixel(std::uint8_t tile, bool unsigned_tiles,
-                                          std::uint8_t x, std::uint8_t y,
-                                          std::uint8_t bank = 0) const noexcept;
     [[nodiscard]] static std::uint8_t palette_shade(
         std::uint8_t palette, std::uint8_t color) noexcept;
     [[nodiscard]] std::uint32_t cgb_color(

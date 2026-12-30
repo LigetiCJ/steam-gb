@@ -1,13 +1,22 @@
 # GB/GBC cartridge mapper implementation plan
 
-This is an implementation plan, not a complete support claim. The current
-cartridge code in `src/core/cartridge.cpp` recognizes ROM-only, MBC1, MBC2,
-MBC3, and MBC5 headers. Basic bank/RAM behavior is implemented for those
-families, with deterministic normal-speed MBC3 RTC ticking; MBC30 expansion,
-RTC persistence, CGB double-speed scaling, and mapper-specific peripherals
-remain incomplete. It does not yet implement the other families and peripherals
-catalogued below. The design target is documented in
-[`DESIGN.md`](../DESIGN.md#cartridge-mapper-coverage).
+The [design target](../DESIGN.md#cartridge-mapper-coverage) covers the documented
+cartridge families. The inventory below is the hardware contract; this table
+records what the runtime implements and what remains open.
+
+| Family | Implemented and exercised | Remaining limits |
+| --- | --- | --- |
+| ROM, ROM+RAM, MBC1/MBC1M, MBC2, MBC3, MBC5 | Normal bank/RAM behavior, battery persistence, MBC3 latch and real-time catch-up, MBC5 rumble. Mooneye mapper tests cover MBC1/2/5; `rtc3test` covers MBC3. | ROM+RAM wiring remains a compatibility profile. |
+| MBC30, MMM01, M161, Wisdom Tree | Expanded RTC/SRAM banking; MMM01 menu and mask/lock behavior; single-latch M161 and address-latch Wisdom Tree. Generated-ROM tests cover these paths. | M161/Wisdom Tree require an explicit mapper selection. MBC30 needs one if standard capacity fields do not distinguish the board; MMM01's undocumented unmapped-mode behavior is not verified. |
+| MBC6 | Split ROM/flash and SRAM windows; flash ID, erase, page program, protection, busy polling, and persistent flash. Generated-ROM tests cover split banking, programming, erase, and reload. | Busy durations are modeled; no real cartridge or Mobile Adapter validation. |
+| MBC7 | Latched tilt, rumble, clocked EEPROM, and battery reload. Generated-ROM tests cover sensor latching, gating, read/write commands and busy polling. | Real sensor calibration, signal edges, and EEPROM timings need hardware comparison. |
+| HuC1, HuC3 | RAM/ROM banking and injectable IR; HuC3 nibble mailbox, minute/day RTC, event-time adjustment, and battery reload. | HuC3 commands complete immediately. MCU timing, speaker output, alarm signaling, and undocumented commands are open. |
+| Pocket Camera | Register and SRAM banking, exposure-based busy timing, pause/resume, 4×4 threshold matrix, 2bpp tile output, injectable luminance frame, and SRAM persistence. | Uses fixed neutral input unless a caller supplies a frame. Analog sensor processing, incremental readout writes, PHI write arbitration, and webcam UI are open. |
+| TAMA5 | Unlock, banking, 32-byte storage, known clock commands and page access, calendar progression, and battery reload. | Buzzer, alarm signaling, undocumented MCU commands, and invalid-BCD rollover are open. |
+| MBC4, EMS, Bung, Sachen, Sintax, Vast Fame | No board emulation. | Board-specific behavior or identification needs stronger evidence and hardware fixtures. |
+
+New peripheral and multicart paths were exercised with generated fixtures;
+those results do not establish compatibility with all released cartridges.
 
 ## Evidence labels and scope
 
