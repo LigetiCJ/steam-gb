@@ -22,7 +22,11 @@ public:
     [[nodiscard]] bool open(const std::filesystem::path& root, std::string& error);
     [[nodiscard]] bool import_ram(const std::filesystem::path& source,
                                   bool replace, std::string& error);
+    [[nodiscard]] bool import_battery(const std::filesystem::path& source,
+                                      bool replace, std::string& error);
     [[nodiscard]] bool flush(std::string& error);
+    /// Preserve dirty cartridge data without touching the canonical save.
+    [[nodiscard]] std::filesystem::path preserve_unsaved(std::string& error) const;
     [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
 
 private:
@@ -36,6 +40,7 @@ private:
     bool loaded_{};
 
     [[nodiscard]] bool disk_unchanged(std::string& error) const;
+    [[nodiscard]] bool backup_before_import(bool replace, std::string& error) const;
 };
 
 } // namespace steamgb

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "steamgb/achievement_profile.hpp"
+#include "steamgb/achievement_file.hpp"
+#include "steamgb/local_achievements.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
@@ -200,6 +203,49 @@ void test_invalid_rules_and_api_names() {
     check(threw, "rejects missing reader callback at evaluation time");
 }
 
+void test_profile_file_and_local_persistence() {
+    constexpr std::string_view profile =
+        "\xEF\xBB\xBFsteamgb-achievements 1\r\n"
+        "rule first ACH_FIRST and\n"
+        "test 0xc000 8 le eq 0x42\n"
+        "test 0xc001 8 le masked-set 0x04 # optional comment\n"
+        "end\n"
+        "rule FIRST - or\n"
+        "test 0xc001 8 le eq 0x02\n"
+        "end\n";
+    std::vector<steamgb::SteamAchievementRule> rules;
+    std::string error;
+    check(steamgb::parse_achievement_profile(profile, rules, error) && rules.size() == 2 &&
+              rules[0].api_name == "ACH_FIRST" && rules[1].api_name.empty(),
+          "reads versioned rules, mapped and local-only IDs, BOM, comments, and masks");
+    check(!steamgb::parse_achievement_profile(
+              "steamgb-achievements 1\nrule wrong - and\ntest 0xffff 16 le eq 1\nend\n", rules, error) &&
+              rules.size() == 2,
+          "a rejected profile does not replace existing rules");
+    check(!steamgb::parse_achievement_profile(
+              "steamgb-achievements 1\nrule wrong - and\ntest 0 8 le eq 1\n", rules, error),
+          "rejects an unfinished rule");
+    check(!steamgb::parse_achievement_profile(std::string(65'537, ' '), rules, error),
+          "bounds profile input size");
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto directory = std::filesystem::temp_directory_path() /
+                           ("steamgb-local-achievements-" + std::to_string(stamp));
+    error.clear();
+    steamgb::LocalAchievements initial(rules, directory);
+    const auto first = [](std::uint16_t address) -> std::uint8_t {
+        return address == 0xC000 ? 0x42 : 0x04;
+    };
+    check(initial.sample(first, error) == std::vector<std::string>{"first"} && error.empty(),
+          "a matching local achievement is stored independently of Steam");
+    steamgb::LocalAchievements reopened(rules, directory);
+    check(reopened.sample(first, error).empty(), "an achievement is not awarded again after relaunch");
+    check(reopened.sample([](std::uint16_t) -> std::uint8_t { return 2; }, error) ==
+              std::vector<std::string>{"FIRST"},
+          "case-sensitive rule IDs remain distinct in persistent storage");
+    std::filesystem::remove_all(directory);
+}
+
 } // namespace
 
 int main() {
@@ -208,6 +254,7 @@ int main() {
     test_masked_predicates_and_composition();
     test_edge_trigger_and_one_shot_dedupe();
     test_invalid_rules_and_api_names();
+    test_profile_file_and_local_persistence();
     if (failures != 0) {
         std::cerr << failures << " achievement profile test(s) failed\n";
         return 1;

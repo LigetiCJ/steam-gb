@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
+#include "steamgb/achievement_file.hpp"
 #include "steamgb/battery_save.hpp"
 #include "steamgb/cartridge.hpp"
 #include "steamgb/cpu.hpp"
+#include "steamgb/local_achievements.hpp"
+#include "steamgb/local_link.hpp"
 #include "steamgb/memory_bus.hpp"
+#include "frontend/settings_menu.hpp"
+
+#ifdef STEAMGB_PRODUCT_BUILD
+#include "frontend/product.hpp"
+#include "product_config.hpp"
+#endif
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -16,18 +25,24 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
 using Button = steamgb::MemoryBus::JoypadButton;
+using steamgb::frontend::Settings;
+using steamgb::frontend::utf8_path;
 
 constexpr std::size_t kWidth = 160;
 constexpr std::size_t kHeight = 144;
@@ -72,10 +87,6 @@ std::string pick_rom(std::string& error) {
     return std::move(selection.path);
 }
 
-std::filesystem::path utf8_path(std::string_view text) {
-    return std::filesystem::path(std::u8string(text.begin(), text.end()));
-}
-
 std::string_view trim(std::string_view text) {
     constexpr std::string_view whitespace = " \t\r\n";
     const auto first = text.find_first_not_of(whitespace);
@@ -92,7 +103,7 @@ bool has_rom_extension(const std::filesystem::path& path) {
     return extension == u8".gb" || extension == u8".gbc";
 }
 
-std::filesystem::path startup_rom() {
+std::filesystem::path startup_directory() {
     const auto* base = SDL_GetBasePath();
     if (!base) throw std::runtime_error(SDL_GetError());
     // SDL returns a trailing separator, so remove the empty final component.
@@ -104,6 +115,12 @@ std::filesystem::path startup_rom() {
         if (bundle.extension() == ".app") directory = bundle.parent_path();
     }
 #endif
+    return directory;
+}
+
+#ifndef STEAMGB_PRODUCT_BUILD
+std::filesystem::path startup_rom() {
+    auto directory = startup_directory();
     const auto config_path = directory / "steamapp.ini";
     if (std::filesystem::exists(config_path)) {
         if (!std::filesystem::is_regular_file(config_path)) {
@@ -156,6 +173,7 @@ std::filesystem::path startup_rom() {
     }
     return first.empty() ? first : directory / first;
 }
+#endif
 
 struct InputState {
     std::array<bool, kButtons.size()> keyboard{};
@@ -168,32 +186,38 @@ struct InputState {
     }
 };
 
-std::optional<std::size_t> keyboard_button(SDL_Keycode key) noexcept {
-    switch (key) {
-    case SDLK_RIGHT: return 0;
-    case SDLK_LEFT: return 1;
-    case SDLK_UP: return 2;
-    case SDLK_DOWN: return 3;
-    case SDLK_Z: return 4;
-    case SDLK_X: return 5;
-    case SDLK_BACKSPACE: return 6;
-    case SDLK_RETURN: return 7;
-    default: return std::nullopt;
-    }
+void reset_cpu(steamgb::Cpu& cpu, const steamgb::Cartridge& cartridge,
+               steamgb::Model model, bool compatibility) {
+    if (compatibility) cpu.reset_cgb_compatibility(cartridge.cgb_compatibility_title_checksum());
+    else if (model == steamgb::Model::cgb) cpu.reset_cgb();
+    else cpu.reset_dmg();
 }
 
-std::optional<std::size_t> gamepad_button(SDL_GamepadButton button) noexcept {
-    switch (button) {
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return 0;
-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return 1;
-    case SDL_GAMEPAD_BUTTON_DPAD_UP: return 2;
-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return 3;
-    case SDL_GAMEPAD_BUTTON_SOUTH: return 4;
-    case SDL_GAMEPAD_BUTTON_EAST: return 5;
-    case SDL_GAMEPAD_BUTTON_BACK: return 6;
-    case SDL_GAMEPAD_BUTTON_START: return 7;
-    default: return std::nullopt;
+struct LinkedPlayer {
+    LinkedPlayer(const steamgb::Cartridge& game, steamgb::Model model, bool compatibility,
+                 steamgb::MemoryBus& first)
+        : cartridge(game), save(cartridge), bus(cartridge, model, compatibility), cable(first, bus) {
+        reset_cpu(cpu, cartridge, model, compatibility);
     }
+
+    steamgb::Cartridge cartridge;
+    steamgb::BatterySave save;
+    steamgb::MemoryBus bus;
+    steamgb::Cpu cpu;
+    steamgb::LocalLinkCable cable;
+    InputState input;
+    long double budget{};
+};
+
+constexpr std::array<SDL_Keycode, 8> kLinkKeys{
+    SDLK_D, SDLK_A, SDLK_W, SDLK_S, SDLK_F, SDLK_G, SDLK_Q, SDLK_E
+};
+
+template<class T>
+void update_control(const std::array<T, 8>& bindings, std::array<bool, 8>& pressed,
+                    T control, bool down) {
+    const auto it = std::find(bindings.begin(), bindings.end(), control);
+    if (it != bindings.end()) pressed[static_cast<std::size_t>(it - bindings.begin())] = down;
 }
 
 void clear_gamepad(InputState& input) noexcept {
@@ -260,7 +284,8 @@ void push_audio_samples(steamgb::MemoryBus& bus, AudioStream& stream) {
 
 void open_first_gamepad(
     std::unique_ptr<SDL_Gamepad, decltype(&SDL_CloseGamepad)>& gamepad,
-    SDL_JoystickID& gamepad_id
+    SDL_JoystickID& gamepad_id,
+    SDL_JoystickID reserved = 0
 ) {
     if (gamepad) {
         return;
@@ -272,6 +297,7 @@ void open_first_gamepad(
         return;
     }
     for (int i = 0; i < count && !gamepad; ++i) {
+        if (devices[i] == reserved) continue;
         gamepad.reset(SDL_OpenGamepad(devices[i]));
         if (gamepad) {
             gamepad_id = SDL_GetGamepadID(gamepad.get());
@@ -280,7 +306,9 @@ void open_first_gamepad(
     SDL_free(devices);
 }
 
-void render_frame(SDL_Renderer* renderer, SDL_Texture* texture) {
+void render_frame(SDL_Renderer* renderer, SDL_Texture* texture, SDL_Texture* linked_texture,
+                  bool integer_scale,
+                  const std::string& notice) {
     int output_width = 0;
     int output_height = 0;
     if (!SDL_GetRenderOutputSize(renderer, &output_width, &output_height)) {
@@ -290,14 +318,16 @@ void render_frame(SDL_Renderer* renderer, SDL_Texture* texture) {
         return;
     }
 
-    const float scale = std::min(
-        static_cast<float>(output_width) / static_cast<float>(kWidth),
+    const auto screens = linked_texture ? 2.0F : 1.0F;
+    auto scale = std::min(
+        static_cast<float>(output_width) / (kWidth * screens),
         static_cast<float>(output_height) / static_cast<float>(kHeight)
     );
+    if (integer_scale && scale >= 1.0F) scale = static_cast<float>(static_cast<int>(scale));
     const float draw_width = static_cast<float>(kWidth) * scale;
     const float draw_height = static_cast<float>(kHeight) * scale;
-    const SDL_FRect destination{
-        (static_cast<float>(output_width) - draw_width) / 2.0F,
+    SDL_FRect destination{
+        (static_cast<float>(output_width) - draw_width * screens) / 2.0F,
         (static_cast<float>(output_height) - draw_height) / 2.0F,
         draw_width,
         draw_height,
@@ -305,17 +335,33 @@ void render_frame(SDL_Renderer* renderer, SDL_Texture* texture) {
 
     if (!SDL_SetRenderDrawColor(renderer, 16, 18, 22, 255) ||
         !SDL_RenderClear(renderer) ||
-        !SDL_RenderTexture(renderer, texture, nullptr, &destination) ||
-        !SDL_RenderPresent(renderer)) {
+        !SDL_RenderTexture(renderer, texture, nullptr, &destination)) {
         throw std::runtime_error(SDL_GetError());
     }
+    if (linked_texture) {
+        destination.x += draw_width;
+        if (!SDL_RenderTexture(renderer, linked_texture, nullptr, &destination)) {
+            throw std::runtime_error(SDL_GetError());
+        }
+    }
+    if (!notice.empty()) {
+        const SDL_FRect banner{8, 8, static_cast<float>(notice.size() * 8 + 16), 24};
+        SDL_SetRenderDrawColor(renderer, 20, 23, 29, 255);
+        SDL_RenderFillRect(renderer, &banner);
+        SDL_SetRenderDrawColor(renderer, 230, 239, 255, 255);
+        SDL_RenderDebugText(renderer, 16, 16, notice.c_str());
+    }
+    if (!SDL_RenderPresent(renderer)) throw std::runtime_error(SDL_GetError());
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     const char* import_path = nullptr;
+    const char* profile_path = nullptr;
     bool replace_save = false;
+    bool import_battery = false;
+    bool local_link = false;
     std::optional<steamgb::Model> requested_model;
     auto mapper = steamgb::MapperOverride::automatic;
     const auto usage = [] {
@@ -323,7 +369,9 @@ int main(int argc, char** argv) {
                      "nearby .gb or .gbc file, or a file picker if neither exists.\n"
                      "Usage: steam-gb <game.gb|game.gbc> "
                      "[--model dmg|cgb] [--mapper mbc30|m161|wisdom-tree] "
-                     "[--import-save <raw.sav> [--replace-save]]\n"
+                     "[--import-save <raw.sav> | --import-battery <battery.sgb>] [--replace-save]\n"
+                     "         [--achievements <profile>] [--local-link]\n"
+                     "       steam-gb --local-link\n"
                      "       steam-gb --help | --version\n";
     };
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
@@ -338,16 +386,24 @@ int main(int argc, char** argv) {
         usage();
         return 2;
     };
-    for (int i = 2; i < argc; ++i) {
+    const bool automatic_launch = argc < 2 || std::string_view(argv[1]) == "--local-link";
+    for (int i = automatic_launch ? 1 : 2; i < argc; ++i) {
         const std::string_view option(argv[i]);
+        if (option == "--local-link" && !local_link) {
+            local_link = true;
+            continue;
+        }
         if (option == "--replace-save" && !replace_save) {
             replace_save = true;
             continue;
         }
         if (++i >= argc) return invalid_arguments();
         const std::string_view value(argv[i]);
-        if (option == "--import-save" && !import_path) {
+        if ((option == "--import-save" || option == "--import-battery") && !import_path) {
             import_path = argv[i];
+            import_battery = option == "--import-battery";
+        } else if (option == "--achievements" && !profile_path) {
+            profile_path = argv[i];
         } else if (option == "--model" && !requested_model) {
             if (value == "dmg") requested_model = steamgb::Model::dmg;
             else if (value == "cgb") requested_model = steamgb::Model::cgb;
@@ -362,6 +418,12 @@ int main(int argc, char** argv) {
         }
     }
     if (replace_save && !import_path) return invalid_arguments();
+#ifdef STEAMGB_PRODUCT_BUILD
+    if (profile_path || requested_model || mapper != steamgb::MapperOverride::automatic) {
+        std::cerr << "The bundled product uses its approved hardware settings and achievement profile.\n";
+        return 2;
+    }
+#endif
 
     struct SdlLifetime {
         ~SdlLifetime() { SDL_Quit(); }
@@ -369,7 +431,6 @@ int main(int argc, char** argv) {
     const SdlLifetime sdl;
     SDL_SetAppMetadata("Steam GB", STEAMGB_VERSION, "com.steamgb.player");
     std::string error;
-    const bool automatic_launch = argc < 2;
     const auto report_launch_error = [&](const char* title, const std::string& message) {
         std::cerr << title << ": " << message << '\n';
         if (automatic_launch) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, message.c_str(), nullptr);
@@ -379,7 +440,11 @@ int main(int argc, char** argv) {
     bool picker_opened = false;
     if (automatic_launch) {
         try {
+#ifdef STEAMGB_PRODUCT_BUILD
+            rom_path = startup_directory() / steamgb::frontend::kProductRomName;
+#else
             rom_path = startup_rom();
+#endif
         } catch (const std::exception& exception) {
             return report_launch_error("Unable to select a ROM", exception.what());
         }
@@ -400,6 +465,11 @@ int main(int argc, char** argv) {
     if (!steamgb::Cartridge::load(rom_path, cartridge, error, mapper)) {
         return report_launch_error("Unable to load cartridge", error);
     }
+#ifdef STEAMGB_PRODUCT_BUILD
+    if (!steamgb::frontend::is_approved_rom(cartridge)) {
+        return report_launch_error("Unable to load cartridge", "This build only runs its own bundled ROM.");
+    }
+#endif
 
     const auto& header = cartridge.header();
     const bool color_capable = (header.cgb_flag & 0x80U) != 0;
@@ -419,34 +489,109 @@ int main(int argc, char** argv) {
               << "Header checksum: " << (header.header_checksum_valid ? "valid" : "invalid")
                << '\n';
 
-    steamgb::BatterySave save(cartridge);
-    if (header.battery_backed && (header.ram_size != 0 || header.rtc_backed)) {
-        const std::unique_ptr<char, decltype(&SDL_free)> preference_path(
-            SDL_GetPrefPath("SteamGB", "SteamGB"), SDL_free);
-        if (!preference_path) {
-            return report_launch_error("Could not resolve the save directory", SDL_GetError());
-        }
-        const auto save_root = utf8_path(preference_path.get()) / "saves";
-        if (!save.open(save_root, error)) {
-            return report_launch_error("Unable to load battery save", error);
-        }
-        std::cout << "Battery save: " << save.path() << '\n';
+    std::string app_preferences = "SteamGB";
+#ifdef STEAMGB_PRODUCT_BUILD
+    if (steamgb::frontend::kProductAppId != 0) {
+        app_preferences = "Steam-" + std::to_string(steamgb::frontend::kProductAppId);
     }
-    if (import_path) {
-        std::cout << "Importing raw cartridge RAM for " << header.title
-                  << " (no RTC data in this format)\n";
-        if (!save.import_ram(utf8_path(import_path), replace_save, error)) {
-            std::cerr << "Unable to import save: " << error << '\n';
-            return 1;
+#endif
+    const std::unique_ptr<char, decltype(&SDL_free)> preference_path(
+        SDL_GetPrefPath("SteamGB", app_preferences.c_str()), SDL_free);
+    const auto preferences = preference_path ? utf8_path(preference_path.get()) : std::filesystem::path{};
+    const auto settings_file = preferences.empty() ? std::filesystem::path{} : preferences / "settings.txt";
+    Settings settings;
+    if (!settings_file.empty() && !steamgb::frontend::load_settings(settings_file, settings, error)) {
+        std::cerr << "Warning: " << error << " Using default settings.\n";
+    }
+    std::vector<steamgb::SteamAchievementRule> rules;
+#ifdef STEAMGB_PRODUCT_BUILD
+    if (!steamgb::frontend::kProductProfile.empty() &&
+        !steamgb::parse_achievement_profile(steamgb::frontend::kProductProfile, rules, error)) {
+        std::cerr << "Warning: " << error << " Continuing without achievements.\n";
+    }
+#else
+    auto profile = rom_path;
+    profile += ".achievements";
+    if (profile_path) profile = utf8_path(profile_path);
+    std::error_code profile_error;
+    const auto has_profile = std::filesystem::exists(profile, profile_error);
+    if ((profile_path || has_profile || profile_error) &&
+        !steamgb::load_achievement_profile(profile, rules, error)) {
+        if (profile_path) return report_launch_error("Unable to load achievements", error);
+        std::cerr << "Warning: " << error << " Continuing without local achievements.\n";
+    }
+#endif
+    std::uint64_t steam_account = 0;
+#ifdef STEAMGB_HAS_STEAMWORKS
+    std::vector<steamgb::SteamAchievementRule> steam_rules;
+    for (const auto& rule : rules) {
+        if (!rule.api_name.empty()) steam_rules.push_back(rule);
+    }
+    std::unique_ptr<steamgb::SteamAchievementApi> steam_api;
+    std::unique_ptr<steamgb::SteamAchievements> steam_achievements;
+    if (const auto* base = SDL_GetBasePath()) {
+        steam_api = steamgb::frontend::make_steamworks_api(utf8_path(base).parent_path());
+        try {
+            steam_achievements = std::make_unique<steamgb::SteamAchievements>(*steam_api, std::move(steam_rules));
+            steam_account = steam_api->account_id();
+        } catch (const std::invalid_argument& exception) {
+            std::cerr << "Steam achievements disabled: " << exception.what() << '\n';
         }
     }
+    if (!steam_account) {
+        std::cerr << "Steam unavailable; using the separate standalone save folder.\n";
+    }
+#endif
+
+    auto save_root = preferences / "saves";
+    auto award_root = preferences / "achievements";
+#ifdef STEAMGB_PRODUCT_BUILD
+    if (steamgb::frontend::kProductAppId != 0) {
+        const auto owner = steam_account ? std::to_string(steam_account) : "standalone";
+        save_root /= owner;
+        award_root /= owner;
+    }
+#endif
+    std::filesystem::path awards;
+    if (!preferences.empty()) {
+        std::ostringstream rom_id;
+        rom_id << std::hex << cartridge.rom_identifier();
+        awards = award_root / rom_id.str();
+    }
+    steamgb::LocalAchievements local_achievements(rules, awards);
 
     const bool compatibility = model == steamgb::Model::cgb && !color_capable;
     steamgb::MemoryBus bus(cartridge, model, compatibility);
     steamgb::Cpu cpu;
-    if (compatibility) cpu.reset_cgb_compatibility(cartridge.cgb_compatibility_title_checksum());
-    else if (model == steamgb::Model::cgb) cpu.reset_cgb();
-    else cpu.reset_dmg();
+    reset_cpu(cpu, cartridge, model, compatibility);
+    // Player two gets the same ROM but an independent copy of cartridge RAM.
+    // Create the peer before loading player one's battery data.
+    auto linked = local_link ? std::make_unique<LinkedPlayer>(cartridge, model, compatibility, bus) : nullptr;
+    steamgb::BatterySave save(cartridge);
+    if (header.battery_backed && (header.ram_size != 0 || header.rtc_backed)) {
+        if (preferences.empty()) {
+            return report_launch_error("Could not resolve the save directory", SDL_GetError());
+        }
+        if (!save.open(save_root, error)) {
+            return report_launch_error("Unable to load battery save", error);
+        }
+        if (steam_account) std::cout << "Battery save loaded for the current Steam account.\n";
+        else std::cout << "Battery save: " << save.path() << '\n';
+        if (linked && !linked->save.open(save_root / "player-two", error)) {
+            return report_launch_error("Unable to load player two's battery save", error);
+        }
+    }
+    if (import_path) {
+        const auto file = utf8_path(import_path);
+        const bool imported = import_battery ? save.import_battery(file, replace_save, error)
+                                             : save.import_ram(file, replace_save, error);
+        if (!imported) {
+            std::cerr << "Unable to import save: " << error << '\n';
+            return 1;
+        }
+        std::cout << "Imported " << (import_battery ? "complete cartridge save" : "raw cartridge RAM")
+                  << " for " << header.title << '\n';
+    }
 
     if (!SDL_Init(SDL_INIT_GAMEPAD | (picker_opened ? 0 : SDL_INIT_VIDEO))) {
         return report_launch_error("SDL initialization failed", SDL_GetError());
@@ -455,16 +600,18 @@ int main(int argc, char** argv) {
     const int result = [&]() -> int {
         // Keep the stream scoped inside the runtime so it is destroyed before SDL_Quit().
         AudioStream audio_stream = open_audio_stream();
+        if (audio_stream) SDL_SetAudioStreamGain(audio_stream.get(), settings.volume / 100.0F);
 
-        const std::string title = "Steam GB — " + header.title;
+        const std::string title = "Steam GB — " + header.title + (linked ? " [Local link]" : "");
         std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window(
-            SDL_CreateWindow(title.c_str(), 640, 576, SDL_WINDOW_RESIZABLE),
+            SDL_CreateWindow(title.c_str(), linked ? 960 : 640, linked ? 432 : 576, SDL_WINDOW_RESIZABLE),
             SDL_DestroyWindow
         );
         if (!window) {
             std::cerr << "Could not create application window: " << SDL_GetError() << '\n';
             return 1;
         }
+        if (settings.fullscreen) SDL_SetWindowFullscreen(window.get(), true);
 
         std::unique_ptr<SDL_Renderer, decltype(&SDL_DestroyRenderer)> renderer(
             SDL_CreateRenderer(window.get(), nullptr),
@@ -475,18 +622,20 @@ int main(int argc, char** argv) {
             return 1;
         }
 
-        std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)> texture(
-            SDL_CreateTexture(
-                renderer.get(),
-                SDL_PIXELFORMAT_RGBA32,
-                SDL_TEXTUREACCESS_STREAMING,
-                static_cast<int>(kWidth),
-                static_cast<int>(kHeight)
-            ),
-            SDL_DestroyTexture
-        );
-        if (!texture) {
-            std::cerr << "Could not create frame texture: " << SDL_GetError() << '\n';
+        using Texture = std::unique_ptr<SDL_Texture, decltype(&SDL_DestroyTexture)>;
+        const auto new_screen = [&](const steamgb::MemoryBus& screen) {
+            Texture texture(SDL_CreateTexture(renderer.get(), SDL_PIXELFORMAT_RGBA32,
+                             SDL_TEXTUREACCESS_STREAMING, kWidth, kHeight), SDL_DestroyTexture);
+            if (texture && (!SDL_SetTextureScaleMode(texture.get(), SDL_SCALEMODE_NEAREST) ||
+                !SDL_UpdateTexture(texture.get(), nullptr, screen.frame_rgba().data(), kWidth * 4U))) {
+                texture.reset();
+            }
+            return texture;
+        };
+        auto texture = new_screen(bus);
+        auto linked_texture = linked ? new_screen(linked->bus) : Texture(nullptr, SDL_DestroyTexture);
+        if (!texture || (linked && !linked_texture)) {
+            std::cerr << "Could not initialize frame textures: " << SDL_GetError() << '\n';
             return 1;
         }
 
@@ -494,17 +643,89 @@ int main(int argc, char** argv) {
             nullptr, SDL_CloseGamepad
         );
         SDL_JoystickID gamepad_id = 0;
-        open_first_gamepad(gamepad, gamepad_id);
+        std::unique_ptr<SDL_Gamepad, decltype(&SDL_CloseGamepad)> linked_pad(nullptr, SDL_CloseGamepad);
+        SDL_JoystickID linked_pad_id = 0;
+        const auto open_gamepads = [&] {
+            open_first_gamepad(gamepad, gamepad_id, linked_pad_id);
+            if (linked) open_first_gamepad(linked_pad, linked_pad_id, gamepad_id);
+        };
+        open_gamepads();
 
         InputState input;
         bool running = true;
         bool runtime_error = false;
         auto previous_time = std::chrono::steady_clock::now();
         auto next_autosave = previous_time + std::chrono::seconds(5);
+#ifdef STEAMGB_HAS_STEAMWORKS
+        auto next_steam_checkpoint = previous_time;
+        const std::function<void()> settings_idle = [&] {
+            if (steam_achievements) steam_achievements->poll();
+        };
+#else
+        const std::function<void()> settings_idle;
+#endif
         auto next_rumble_update = previous_time;
         bool gamepad_rumbling = false;
         bool autosave_failed = false;
         long double cycle_budget = 0.0L;
+        std::string achievement_notice;
+        auto notice_expires = previous_time;
+        const auto flush_saves = [&](bool recovering = false) {
+            error.clear();
+            const bool primary_saved = save.flush(error);
+            std::string peer_error;
+            const bool peer_saved = !linked || linked->save.flush(peer_error);
+            const auto recover = [&](const steamgb::BatterySave& source) {
+                std::string recovery_error;
+                const auto copy = source.preserve_unsaved(recovery_error);
+                if (!copy.empty()) std::cerr << "Unsaved cartridge data preserved at " << copy << '\n';
+                if (!recovery_error.empty()) std::cerr << "Recovery failed: " << recovery_error << '\n';
+            };
+            if (recovering && !primary_saved) recover(save);
+            if (recovering && !peer_saved) recover(linked->save);
+            if (!peer_saved) {
+                if (!error.empty()) error += '\n';
+                error += "Player two: " + peer_error;
+            }
+            return primary_saved && peer_saved;
+        };
+        const auto edit_settings = [&] {
+            if (gamepad && gamepad_rumbling) SDL_RumbleGamepad(gamepad.get(), 0, 0, 0);
+            if (audio_stream) SDL_ClearAudioStream(audio_stream.get());
+            const bool fullscreen_before = settings.fullscreen;
+            running = steamgb::frontend::show_settings(
+                window.get(), renderer.get(), settings, settings_file, settings_idle);
+            if (running && fullscreen_before != settings.fullscreen) {
+                SDL_SetWindowFullscreen(window.get(), settings.fullscreen);
+            }
+            if (audio_stream) SDL_SetAudioStreamGain(audio_stream.get(), settings.volume / 100.0F);
+            if (gamepad && !SDL_GamepadConnected(gamepad.get())) gamepad.reset();
+            if (linked_pad && !SDL_GamepadConnected(linked_pad.get())) {
+                linked_pad.reset();
+                linked_pad_id = 0;
+            }
+            open_gamepads();
+            gamepad_rumbling = false;
+            input = {};
+            input.apply(bus);
+            previous_time = std::chrono::steady_clock::now();
+            cycle_budget = 0;
+            if (linked) {
+                linked->input = {};
+                linked->input.apply(linked->bus);
+                linked->budget = 0;
+            }
+            if (running) {
+                try {
+                    render_frame(renderer.get(), texture.get(), linked_texture.get(),
+                                 settings.integer_scale, achievement_notice);
+                } catch (const std::exception& exception) {
+                    std::cerr << "Could not restore the game display: " << exception.what() << '\n';
+                    runtime_error = true;
+                    running = false;
+                }
+            }
+        };
 
         while (running) {
             SDL_Event event;
@@ -514,19 +735,28 @@ int main(int argc, char** argv) {
                     running = false;
                     break;
                 case SDL_EVENT_KEY_DOWN:
-                case SDL_EVENT_KEY_UP: {
-                    if (const auto index = keyboard_button(event.key.key)) {
-                        input.keyboard[*index] = event.type == SDL_EVENT_KEY_DOWN;
+                case SDL_EVENT_KEY_UP:
+                    if (event.key.key == SDLK_F1 && event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+                        edit_settings();
+                    } else {
+                        update_control(settings.keys, input.keyboard, event.key.key, event.type == SDL_EVENT_KEY_DOWN);
                         input.apply(bus);
+                        if (linked && std::find(settings.keys.begin(), settings.keys.end(), event.key.key) == settings.keys.end()) {
+                            update_control(kLinkKeys, linked->input.keyboard, event.key.key, event.type == SDL_EVENT_KEY_DOWN);
+                            linked->input.apply(linked->bus);
+                        }
                     }
                     break;
-                }
                 case SDL_EVENT_WINDOW_FOCUS_LOST:
                     input.keyboard.fill(false);
                     input.apply(bus);
+                    if (linked) {
+                        linked->input.keyboard.fill(false);
+                        linked->input.apply(linked->bus);
+                    }
                     break;
                 case SDL_EVENT_GAMEPAD_ADDED:
-                    open_first_gamepad(gamepad, gamepad_id);
+                    open_gamepads();
                     break;
                 case SDL_EVENT_GAMEPAD_REMOVED:
                     if (gamepad && event.gdevice.which == gamepad_id) {
@@ -535,19 +765,32 @@ int main(int argc, char** argv) {
                         gamepad_rumbling = false;
                         clear_gamepad(input);
                         input.apply(bus);
-                        open_first_gamepad(gamepad, gamepad_id);
+                        open_gamepads();
+                    } else if (linked_pad && event.gdevice.which == linked_pad_id) {
+                        linked_pad.reset();
+                        linked_pad_id = 0;
+                        clear_gamepad(linked->input);
+                        linked->input.apply(linked->bus);
+                        open_gamepads();
                     }
                     break;
                 case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
                 case SDL_EVENT_GAMEPAD_BUTTON_UP:
                     if (gamepad && event.gbutton.which == gamepad_id) {
-                        if (const auto index = gamepad_button(
-                                static_cast<SDL_GamepadButton>(event.gbutton.button)
-                            )) {
-                            input.gamepad[*index] =
-                                event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                        const auto button = static_cast<SDL_GamepadButton>(event.gbutton.button);
+                        const bool down = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                        const bool unmapped_stick = button == SDL_GAMEPAD_BUTTON_RIGHT_STICK &&
+                            std::find(settings.buttons.begin(), settings.buttons.end(), button) == settings.buttons.end();
+                        if (down && (button == SDL_GAMEPAD_BUTTON_GUIDE || unmapped_stick)) {
+                            edit_settings();
+                        } else {
+                            update_control(settings.buttons, input.gamepad, button, down);
                             input.apply(bus);
                         }
+                    } else if (linked_pad && event.gbutton.which == linked_pad_id) {
+                        update_control(settings.buttons, linked->input.gamepad,
+                            static_cast<SDL_GamepadButton>(event.gbutton.button), event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+                        linked->input.apply(linked->bus);
                     }
                     break;
                 default:
@@ -572,22 +815,35 @@ int main(int argc, char** argv) {
                 now - previous_time
             );
             previous_time = now;
-            cycle_budget += static_cast<long double>(elapsed.count()) *
-                kDmgClockHz / 1'000'000'000.0L;
+            const auto elapsed_cycles = static_cast<long double>(elapsed.count()) *
+                                        kDmgClockHz / 1'000'000'000.0L;
+            cycle_budget += elapsed_cycles;
+            if (linked) linked->budget += elapsed_cycles;
 
-            while (cycle_budget >= 4.0L) {
-                const bool double_speed = bus.double_speed();
-                const std::uint32_t cycles = cpu.step(bus);
+            while (cycle_budget >= 4.0L || (linked && linked->budget >= 4.0L)) {
+                // Run the lagging console first. Link edges are exchanged at
+                // serial-port timing; the CPUs interleave at instruction boundaries.
+                const bool run_linked = linked && linked->budget > cycle_budget;
+                auto& active_bus = run_linked ? linked->bus : bus;
+                const bool double_speed = active_bus.double_speed();
+                const auto cycles = (run_linked ? linked->cpu : cpu).step(active_bus);
                 if (cycles == 0) {
                     std::cerr << "CPU returned zero cycles; stopping runtime.\n";
                     runtime_error = true;
                     running = false;
                     break;
                 }
-                cycle_budget -= static_cast<long double>(cycles) / (double_speed ? 2 : 1);
+                (run_linked ? linked->budget : cycle_budget) -=
+                    static_cast<long double>(cycles) / (double_speed ? 2 : 1);
             }
 
             push_audio_samples(bus, audio_stream);
+            (void)bus.take_serial_output();
+            if (linked) {
+                // The two screens share one audio device; play player one's audio.
+                (void)linked->bus.take_audio_samples();
+                (void)linked->bus.take_serial_output();
+            }
 
             const bool rumble = cartridge.rumble_active();
             if (gamepad && (rumble != gamepad_rumbling || (rumble && now >= next_rumble_update))) {
@@ -597,9 +853,16 @@ int main(int argc, char** argv) {
                 next_rumble_update = now + std::chrono::milliseconds(100);
             }
 
+#ifdef STEAMGB_HAS_STEAMWORKS
+            if (steam_achievements && now >= next_steam_checkpoint) {
+                if (settings.achievements) steam_achievements->checkpoint();
+                else steam_achievements->poll();
+                next_steam_checkpoint = now + std::chrono::seconds(1);
+            }
+#endif
             if (now >= next_autosave) {
                 next_autosave = now + std::chrono::seconds(5);
-                if (!save.flush(error)) {
+                if (!flush_saves()) {
                     if (!autosave_failed) std::cerr << "Autosave failed: " << error << '\n';
                     autosave_failed = true;
                 } else {
@@ -611,25 +874,38 @@ int main(int argc, char** argv) {
                 break;
             }
 
-            if (bus.consume_frame_ready()) {
-                const auto pixels = bus.frame_rgba();
-                if (pixels.size() != kRgbaBytes) {
-                    std::cerr << "PPU returned an invalid RGBA frame size (expected "
-                              << kRgbaBytes << " bytes, received " << pixels.size()
-                              << ").\n";
-                    runtime_error = true;
-                    break;
+            const bool primary_frame = bus.consume_frame_ready();
+            const bool linked_frame = linked && linked->bus.consume_frame_ready();
+            if (primary_frame || linked_frame) {
+                if (primary_frame && settings.achievements && !rules.empty()) {
+                    std::string tracking_error;
+                    const auto read = [&](std::uint16_t address) { return bus.peek8(address); };
+#ifdef STEAMGB_HAS_STEAMWORKS
+                    if (steam_achievements) steam_achievements->sample(read);
+#endif
+                    const auto earned = local_achievements.sample(read, tracking_error);
+                    if (!tracking_error.empty()) std::cerr << "Warning: " << tracking_error << '\n';
+                    for (const auto& id : earned) std::cout << "Achievement: " << id << '\n';
+                    if (!earned.empty()) {
+                        achievement_notice = "Achievement: " + earned.back();
+                        if (earned.size() > 1) achievement_notice += " (+" + std::to_string(earned.size() - 1) + ")";
+                        notice_expires = now + std::chrono::seconds(3);
+                    }
                 }
-                if (!SDL_UpdateTexture(
-                        texture.get(), nullptr, pixels.data(),
-                        static_cast<int>(kWidth * 4)
-                    )) {
-                    std::cerr << "Could not upload PPU frame: " << SDL_GetError() << '\n';
-                    runtime_error = true;
-                    break;
-                }
+                if (!settings.achievements || now >= notice_expires) achievement_notice.clear();
                 try {
-                    render_frame(renderer.get(), texture.get());
+                    const auto upload = [](SDL_Texture* screen, std::span<const std::uint8_t> pixels) {
+                        if (pixels.size() != kRgbaBytes) {
+                            throw std::runtime_error("PPU returned an invalid RGBA frame size.");
+                        }
+                        if (!SDL_UpdateTexture(screen, nullptr, pixels.data(), kWidth * 4U)) {
+                            throw std::runtime_error(SDL_GetError());
+                        }
+                    };
+                    if (primary_frame) upload(texture.get(), bus.frame_rgba());
+                    if (linked_frame) upload(linked_texture.get(), linked->bus.frame_rgba());
+                    render_frame(renderer.get(), texture.get(), linked_texture.get(),
+                                 settings.integer_scale, achievement_notice);
                 } catch (const std::exception& exception) {
                     std::cerr << "Could not render PPU frame: " << exception.what() << '\n';
                     runtime_error = true;
@@ -640,10 +916,13 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (!save.flush(error)) {
+        if (!flush_saves(true)) {
             std::cerr << "Unable to save cartridge data: " << error << '\n';
             return 1;
         }
+#ifdef STEAMGB_HAS_STEAMWORKS
+        if (settings.achievements && steam_achievements) steam_achievements->checkpoint();
+#endif
         if (runtime_error) {
             return 1;
         }

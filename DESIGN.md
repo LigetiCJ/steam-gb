@@ -17,7 +17,7 @@ boot ROM.
 - Play Game Boy (DMG) and Game Boy Color (CGB) games accurately, targeting all
   documented cartridge mapper families and known variants.
 - Build and run natively on macOS, Windows, and Linux from a shared codebase.
-- Support local ROM libraries, battery-backed saves, save states, and configurable
+- Support single-ROM product builds, battery-backed saves, and configurable
   controls, including importing battery saves read from physical cartridges.
 - Integrate cleanly with each bundled game's Steam app, including Steam
   Deck/controller use.
@@ -25,6 +25,12 @@ boot ROM.
   stubbed while the protocol is designed and tested.
 - Let newly developed ROMs expose achievement signals through a documented RAM
   interface, with Steam achievement profiles supplied by game developers.
+
+### Hardware-faithful play
+
+Games are played as they would be on the original hardware. Save states and
+rewind are out of scope. Progress persists through each game's own save system,
+using the cartridge's emulated persistent storage.
 
 ### Non-goals for the initial release
 
@@ -40,7 +46,7 @@ boot ROM.
 ```text
 Steam GB application
 ├── Frontend
-│   ├── Library, settings, game view, overlays
+│   ├── Settings, game view, overlays
 │   ├── Input mapping and Steam Input
 │   └── Audio, video scaling, and accessibility
 ├── Emulator core
@@ -49,9 +55,9 @@ Steam GB application
 │   ├── Cartridge mapper modules and mapper peripherals
 │   └── Serial/link port
 ├── Services
-│   ├── Save manager and save-state manager
+│   ├── Cartridge save manager
 │   ├── Achievement rules and Steam stats adapter
-│   ├── Steam Cloud adapter
+│   ├── Per-game cartridge save paths for Steam Auto-Cloud
 │   └── Multiplayer session and virtual link cable
 └── Platform layer
     ├── Steamworks SDK
@@ -60,7 +66,8 @@ Steam GB application
 
 Keep the emulator core independent of Steam and the UI. It should expose a
 small, deterministic interface for stepping emulation, reading video/audio,
-handling input, saving/restoring state, and observing serial-port transitions.
+handling input, reading and restoring persistent cartridge data, and observing
+serial-port transitions.
 This keeps testing possible without Steam and makes multiplayer and achievements
 consumers of emulator events rather than special cases inside the CPU.
 
@@ -72,9 +79,8 @@ consumers of emulator events rather than special cases inside the CPU.
   remains the preferred controller mapping layer when running under Steam.
 - **CMake** for a shared build definition and native build presets/toolchains for
   each supported operating system.
-- **Dear ImGui** for an initial library/settings interface. Keep the game view
-  renderer replaceable; a simple textured quad with integer scaling is enough
-  for the first release.
+- **SDL3** for the in-game settings menu and nearest-neighbor scaling. A
+  product ships one approved ROM and opens directly into that game.
 - Implement the GB/GBC core from scratch. Keep hardware components modular and
   validate each against public hardware documentation and test suites. Do not
   include copyrighted boot ROMs or commercial ROMs.
@@ -130,14 +136,14 @@ accelerometer input, camera image input, rumble output, and infrared. Host
 devices may have simple configurable inputs/outputs, but core behavior must
 remain deterministic when no host device is attached.
 
-Use ROM metadata (header fields and an optional user-edited library database)
-for display names and hardware hints. Treat ROM paths and metadata as untrusted
+Use cartridge header metadata for display names and hardware hints. Treat ROM
+paths and metadata as untrusted
 input. A ROM's hash may be used for save naming or matching a curated achievement
 profile, but should not be uploaded by default.
 
 ### Saves
 
-- Store battery RAM and RTC data separately from save states.
+- Persist only cartridge-backed data, such as battery RAM, EEPROM, flash, and RTC data.
 - Use per-ROM save directories with collision-resistant identifiers and retain
   the original filename for display.
 - Allow users to import persistent save data read from a physical cartridge
@@ -152,10 +158,9 @@ profile, but should not be uploaded by default.
   format; explain when a dump contains RAM but not RTC state.
 - Write saves atomically, and avoid overwriting a newer local save with an older
   cloud copy.
-- Make save states versioned and include emulator/core version and ROM identity;
-  reject incompatible states with a clear message.
-- Steam Cloud synchronization is opt-in per save category and must account for
-  Steam Cloud's file-size and conflict behavior.
+- Product builds can use Steam Auto-Cloud for cartridge saves only. Keep
+  settings, lock files, recovery copies, and imported files outside the sync
+  pattern. Keep recovery copies when a save changes during play.
 
 ## Steam integration
 
@@ -174,16 +179,15 @@ to initialize Steam does not prevent ordinary emulation.
   unrelated developer's app. Each Steam game bundles its own runtime instance
   and launches under its own App ID; its achievement API names must be
   pre-registered under that App ID.
-- **Game profiles:** Developers may bundle a profile with their ROM or users may
-  import one. A profile identifies supported ROM hash/revision(s), declares
-  RAM-address/value conditions, and maps matches to pre-registered Steam API
-  names and user-facing metadata. Profiles are data, not executable plugins.
-  Validate their schema and bounds. User-editable profiles are inherently
-  forgeable and must not be presented as anti-cheat.
-- **Steam Input:** Use action sets/actions rather than hard-coded controller
-  button names; allow per-game overrides and keyboard input.
-- **Steam Cloud:** Sync eligible save files and settings, with local backups and
-  conflict handling.
+- **Game profiles:** Product builds verify the approved ROM and compile in
+  the profile that maps RAM conditions to pre-registered Steam API names.
+  Standalone builds can load local-only profiles. Profiles are validated data;
+  they are not executable plugins or proof against cheating.
+- **Steam Input:** SDL gamepad emulation and remappable controls work without a
+  dedicated action manifest. Publishing an official configuration and testing
+  it on Steam Deck requires the product's Steamworks setup.
+- **Steam Cloud:** Configure Auto-Cloud around the per-App-ID cartridge save
+  directory. Keep local backups and preserve unsaved cartridge data on conflicts.
 - **Presence/invites:** Reserve a Steam integration boundary for future lobby
   invites. The initial link-cable service will be stubbed and must not claim to
   provide online multiplayer until implemented.
@@ -235,11 +239,9 @@ transitions, tagged with emulated cycle numbers, plus periodic session state for
 validation. The link session negotiates protocol version, game/cartridge
 identity, hardware mode, and timing settings. It must not transmit ROM contents.
 
-When implemented, start with deterministic lockstep with a configurable input /
-serial-event delay and a clear pause/resync behavior when a peer falls behind.
-This is simpler to validate than rollback. Design the protocol so rollback can
-be explored later if latency testing shows lockstep is not acceptable. Add
-timeouts, disconnect handling, and explicit host/guest ownership for starting
+Use deterministic lockstep with a configurable input/serial-event delay.
+Pause forward progress when a peer falls behind, and end the link session if
+the peers diverge or time out. Define explicit host/guest ownership for starting
 and ending a session. Do not accept arbitrary network data as emulator state.
 
 Multiplayer testing needs a deterministic core: the same ROM, inputs, and
@@ -274,9 +276,9 @@ A profile should declare at minimum:
 The game/profile contract should make achievement conditions deliberate and
 repeatable. The emulator must handle repeated matches idempotently, reject
 unknown achievement API names, and avoid retriggering on every frame while a
-value remains set. Loading an old save state or rewinding must not accidentally
-create a new unlock; unlocks should be deduplicated per Steam account/app and
-profile. RAM-based achievements are not cheat-proof: memory editing or a
+value remains set. Unlocks should be deduplicated per Steam account, app, and
+profile, including across sessions or after importing an older cartridge save.
+RAM-based achievements are not cheat-proof: memory editing or a
 modified emulator can forge them, so the feature is suitable for casual
 achievements, not competitive verification.
 
@@ -294,7 +296,7 @@ matching policy, regional/revision coverage, and source.
   in development.
 - Maintain a compatibility matrix across representative DMG/CGB games and
   every supported mapper and mapper peripheral, including header variants.
-- Test save RAM, RTC, save-state compatibility, and interrupted writes.
+- Test cartridge save data, RTC behavior, persistence across launches, and interrupted writes.
 - Test manual save-file import, invalid or mismatched save files, and existing
   save backup/restore.
 - Test Steam initialization failure, offline achievement queuing, cloud
@@ -312,11 +314,11 @@ matching policy, regional/revision coverage, and source.
    cartridge loading, common mappers, battery saves, and a compatibility test
    harness.
 3. **Mapper and CGB completeness:** CGB features, the remaining documented
-   mapper families/variants and peripherals, mapper-aware save import, save states,
-   library/settings UX, Steam Input, Steam Cloud, and manual save-file import.
+   mapper families/variants and peripherals, mapper-aware save-file import,
+   in-game settings, Steam Input validation, and Steam Auto-Cloud for cartridge saves.
 4. **Achievements:** Publish the flexible RAM-watch profile format/tooling,
-   register each game's Steam API names, and test opt-out, offline behavior,
-   save-state/rewind handling, and documentation.
+   register each game's Steam API names, verify opt-out, offline behavior, and
+   deduplication across sessions, and document the integration.
 5. **Link-cable integration:** Add the Steamworks transport behind the existing
    serial boundary; keep it stubbed until the protocol and multiplayer tests
    are ready.
@@ -349,4 +351,4 @@ matching policy, regional/revision coverage, and source.
 - Save import is file-based only; direct dumper hardware support is out of
   scope.
 - Steamworks link-cable networking is stubbed initially and implemented later.
-- Use C++20, SDL3, CMake, and Dear ImGui; preserve offline single-player use.
+- Use C++20, SDL3, and CMake; preserve offline single-player use.

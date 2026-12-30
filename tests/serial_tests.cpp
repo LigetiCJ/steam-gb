@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "steamgb/memory_bus.hpp"
+#include "steamgb/local_link.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -126,6 +127,39 @@ void test_cgb_fast_clock(steamgb::Cartridge& cartridge) {
     check(bus.read8(0xFF02) == 0x7C, "CGB SC bit 1 is writable");
 }
 
+void test_local_cable(steamgb::Cartridge& cartridge, bool fast) {
+    const auto model = fast ? steamgb::Model::cgb : steamgb::Model::dmg;
+    steamgb::MemoryBus first(cartridge, model);
+    steamgb::MemoryBus second(cartridge, model);
+    {
+        steamgb::LocalLinkCable cable(first, second);
+        first.write8(0xFF04, 0);
+        first.write8(0xFF01, 0xA5);
+        second.write8(0xFF01, 0x3C);
+        first.write8(0xFF02, fast ? 0x83 : 0x81);
+        second.write8(0xFF02, 0x80);
+        second.tick(5000);
+        check(second.read8(0xFF01) == 0x3C, "a linked external clock still waits for its peer");
+        first.tick(fast ? 128 : 4096);
+        check(first.read8(0xFF01) == 0x3C && second.read8(0xFF01) == 0xA5,
+              "a local cable exchanges both bytes on the driving clock's eight edges");
+        check((first.read8(0xFF0F) & 8U) && (second.read8(0xFF0F) & 8U),
+              "both linked systems receive a serial completion interrupt");
+
+        second.write8(0xFF04, 0);
+        first.write8(0xFF01, 0x19);
+        second.write8(0xFF01, 0xE2);
+        first.write8(0xFF02, 0x80);
+        second.write8(0xFF02, fast ? 0x83 : 0x81);
+        second.tick(fast ? 128 : 4096);
+        check(first.read8(0xFF01) == 0xE2 && second.read8(0xFF01) == 0x19,
+              "either end of the cable can drive its clock");
+    }
+    first.write8(0xFF02, 0x81);
+    first.tick(4096);
+    check(first.read8(0xFF01) == 0xFF, "disconnecting the cable restores idle-high input");
+}
+
 } // namespace
 
 int main() {
@@ -145,5 +179,7 @@ int main() {
     test_internal_clock_uses_divider_phase(cartridge);
     test_external_clock_waits(bus);
     test_cgb_fast_clock(cartridge);
+    test_local_cable(cartridge, false);
+    test_local_cable(cartridge, true);
     return failures == 0 ? 0 : 1;
 }

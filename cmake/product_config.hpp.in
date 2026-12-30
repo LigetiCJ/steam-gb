@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+#include <cstdint>
+#include <string_view>
+
+namespace steamgb::frontend {
+
+constexpr std::uint32_t kProductAppId = @STEAMGB_STEAM_APP_ID@U;
+constexpr std::string_view kProductRomName = "@bundled_name@";
+constexpr std::string_view kProductFingerprint = "@fingerprint@";
+constexpr std::string_view kProductProfile = R"STEAMGB_PROFILE(@approved_profile@)STEAMGB_PROFILE";
+
+} // namespace steamgb::frontend

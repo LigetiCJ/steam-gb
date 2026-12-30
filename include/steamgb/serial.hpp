@@ -26,11 +26,13 @@ public:
 
     /// Advance the internal-clock transfer by emulated CPU T-cycles.
     /// Returns true exactly when this call completes a transfer.
-    [[nodiscard]] bool tick(std::uint32_t t_cycles);
+    using ExchangeBit = bool (*)(void* peer, bool outgoing);
+    [[nodiscard]] bool tick(std::uint32_t t_cycles, ExchangeBit exchange = nullptr, void* peer = nullptr);
 
     /// Supply one external clock edge and its incoming data bit.
     /// Returns true exactly when this edge completes a transfer.
     [[nodiscard]] bool clock_external(bool incoming_bit = true);
+    [[nodiscard]] bool external_output_bit() const noexcept;
 
     /// Drain all bytes transmitted by completed transfers.
     [[nodiscard]] std::vector<std::uint8_t> take_output();

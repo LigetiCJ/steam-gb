@@ -99,6 +99,9 @@ public:
     void request_interrupt(Interrupt interrupt) noexcept;
 
 private:
+    friend class LocalLinkCable;
+    static bool exchange_serial_bit(void* peer, bool outgoing);
+
     Cartridge& cartridge_;
     Model model_{Model::dmg};
     bool cgb_compatibility_mode_{};
@@ -108,6 +111,7 @@ private:
     Ppu ppu_;
     Apu apu_{};
     SerialPort serial_{};
+    MemoryBus* serial_peer_{};
     std::array<std::array<std::uint8_t, 0x1000>, 8> wram_{};
     std::array<std::uint8_t, 0x80> io_{};
     std::array<std::uint8_t, 0x7F> hram_{};

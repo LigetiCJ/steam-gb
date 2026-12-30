@@ -14,6 +14,11 @@ option(STEAMGB_BUILD_APP "Build the SDL application shell" ON)
 option(STEAMGB_BUILD_TESTS "Build core tests" ${BUILD_TESTING})
 option(STEAMGB_BUILD_ROM_TEST_RUNNER "Build the development-only Mooneye ROM runner" OFF)
 option(STEAMGB_PACKAGE_APP "Build a redistributable application with static SDL3" OFF)
+set(STEAMGB_GAME_ROM "" CACHE FILEPATH "Single approved ROM for a product build")
+set(STEAMGB_GAME_PROFILE "" CACHE FILEPATH "Reviewed achievement profile to compile into the product")
+set(STEAMGB_STEAM_APP_ID "0" CACHE STRING "Fixed Steam App ID, or 0 for an offline product")
+set(STEAMGB_STEAMWORKS_SDK "" CACHE PATH "Root of the official Steamworks SDK (optional)")
+set(STEAMGB_OPENSSL_LICENSE "" CACHE FILEPATH "License file of the OpenSSL used in a product package")
 
 if(MSVC)
     # Some PPU conformance tests keep several framebuffers on the stack.
@@ -32,10 +37,13 @@ add_library(steamgb_core
     src/core/pocket_camera.cpp
     src/core/tama5.cpp
     src/core/cpu.cpp
+    src/core/local_link.cpp
     src/core/memory_bus.cpp
     src/core/ppu.cpp
     src/core/serial.cpp
+    src/services/achievement_file.cpp
     src/services/achievement_profile.cpp
+    src/services/local_achievements.cpp
     src/services/steam_achievements.cpp
     src/services/battery_save.cpp
 )
@@ -70,7 +78,11 @@ if(STEAMGB_BUILD_APP)
         find_package(SDL3 CONFIG REQUIRED)
     endif()
 
-    add_executable(steam-gb src/main.cpp)
+    add_executable(steam-gb
+        src/main.cpp
+        src/frontend/settings.cpp
+        src/frontend/settings_menu.cpp
+    )
     target_link_libraries(steam-gb PRIVATE steamgb_core SDL3::SDL3)
     target_compile_features(steam-gb PRIVATE cxx_std_20)
     target_compile_definitions(steam-gb PRIVATE STEAMGB_VERSION="${PROJECT_VERSION}")
@@ -106,6 +118,21 @@ if(STEAMGB_BUILD_APP)
             endforeach()
             install(FILES "${wayland_notices}" DESTINATION licenses)
         endif()
+    endif()
+    if(STEAMGB_GAME_ROM)
+        include(cmake/SteamProduct.cmake)
+        steamgb_configure_product(steam-gb)
+    elseif(STEAMGB_GAME_PROFILE OR STEAMGB_STEAMWORKS_SDK OR NOT STEAMGB_STEAM_APP_ID STREQUAL "0")
+        message(FATAL_ERROR "Product-specific settings require STEAMGB_GAME_ROM.")
+    endif()
+    if(STEAMGB_BUILD_TESTS)
+        add_executable(steamgb_player_settings_tests
+            tests/player_settings_tests.cpp src/frontend/settings.cpp
+        )
+        target_include_directories(steamgb_player_settings_tests PRIVATE src)
+        target_link_libraries(steamgb_player_settings_tests PRIVATE SDL3::SDL3)
+        target_compile_features(steamgb_player_settings_tests PRIVATE cxx_std_20)
+        add_test(NAME steamgb_player_settings_tests COMMAND steamgb_player_settings_tests)
     endif()
 endif()
 
@@ -162,6 +189,10 @@ if(STEAMGB_BUILD_TESTS)
     target_link_libraries(steamgb_serial_tests PRIVATE steamgb_core)
     target_compile_features(steamgb_serial_tests PRIVATE cxx_std_20)
     add_test(NAME steamgb_serial_tests COMMAND steamgb_serial_tests)
+
+    add_executable(steamgb_local_link_rom_tests tests/local_link_rom_tests.cpp)
+    target_link_libraries(steamgb_local_link_rom_tests PRIVATE steamgb_core)
+    add_test(NAME steamgb_local_link_rom_tests COMMAND steamgb_local_link_rom_tests)
 
     add_executable(steamgb_achievement_profile_tests
         tests/achievement_profile_tests.cpp

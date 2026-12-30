@@ -726,6 +726,14 @@ std::vector<std::uint8_t> MemoryBus::take_serial_output() {
     return serial_.take_output();
 }
 
+bool MemoryBus::exchange_serial_bit(void* peer, bool outgoing) {
+    if (!peer) return true;
+    auto& other = *static_cast<MemoryBus*>(peer);
+    const bool incoming = other.serial_.external_output_bit();
+    (void)other.clock_serial_external(outgoing);
+    return incoming;
+}
+
 bool MemoryBus::clock_serial_external(bool incoming_bit) {
     if (!serial_.clock_external(incoming_bit)) {
         return false;
@@ -904,7 +912,7 @@ void MemoryBus::tick_cpu_cycle() {
     if (timer_tima_write_window_ != 0) {
         --timer_tima_write_window_;
     }
-    if (serial_.tick(1)) {
+    if (serial_.tick(1, &MemoryBus::exchange_serial_bit, serial_peer_)) {
         request_interrupt(Interrupt::serial);
     }
 

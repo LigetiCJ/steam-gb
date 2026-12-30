@@ -59,7 +59,7 @@ void SerialPort::write(
     }
 }
 
-bool SerialPort::tick(std::uint32_t t_cycles) {
+bool SerialPort::tick(std::uint32_t t_cycles, ExchangeBit exchange, void* peer) {
     if ((control_ & (kStartBit | kInternalClockBit)) !=
         (kStartBit | kInternalClockBit)) {
         return false;
@@ -67,7 +67,8 @@ bool SerialPort::tick(std::uint32_t t_cycles) {
 
     while (t_cycles >= cycles_to_edge_) {
         t_cycles -= cycles_to_edge_;
-        shift(true);
+        const bool outgoing = (data_ & 0x80U) != 0;
+        shift(exchange ? exchange(peer, outgoing) : true);
         if (bits_remaining_ == 0) {
             complete();
             return true;
@@ -76,6 +77,11 @@ bool SerialPort::tick(std::uint32_t t_cycles) {
     }
     cycles_to_edge_ = static_cast<std::uint16_t>(cycles_to_edge_ - t_cycles);
     return false;
+}
+
+bool SerialPort::external_output_bit() const noexcept {
+    const bool listening = (control_ & (kStartBit | kInternalClockBit)) == kStartBit;
+    return !listening || (data_ & 0x80U) != 0;
 }
 
 bool SerialPort::clock_external(bool incoming_bit) {

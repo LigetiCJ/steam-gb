@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# For the original smoke-test ROM; use your own reviewed rules for a product.
+steamgb-achievements 1
+rule collect-token ACH_COLLECT_TOKEN and
+test 0xC000 8 le eq 0xA5
+end

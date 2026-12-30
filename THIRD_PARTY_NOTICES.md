@@ -14,6 +14,10 @@ materials. The following third-party materials retain their respective terms:
 - Development ROMs are downloaded separately and retain their own terms.
   See [test ROM notices](test-roms/README.md). No test ROM is shipped in a
   desktop archive.
+- Linux product builds use **OpenSSL Crypto** for bundled ROM verification.
+  Such redistributable packages include the license for the selected OpenSSL
+  build as `licenses/OpenSSL.txt`. Steamworks SDK files, when supplied for a
+  product build, retain Valve's SDK distribution terms.
 
 ## Notices for code included in SDL3
 

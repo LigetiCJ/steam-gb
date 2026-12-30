@@ -119,3 +119,44 @@ permission from the rights holder.
   `m3_wx_4_change`, `m3_wx_5_change`, `m3_wx_6_change`) say “Expected result
   not currently available.” Upstream has hardware photos for them, which
   support visual inspection but do not establish pixel-exact agreement.
+
+## Link cable verification
+
+Run `ctest --test-dir build -R steamgb_local_link_rom_tests --output-on-failure`
+from a test-enabled build. Run `build/steamgb_local_link_rom_tests 20261229`
+to repeat with a different reproducible seed.
+
+The test generates an original ROM locally. Each emulated console starts at
+a different randomized offset and uses its own DIV register to generate two
+8-bit numbers. The ROM exchanges both bytes over the local link, echoes the
+received bytes, and checks that both consoles finish. The host verifies the
+received and echoed data and the bytes transmitted over the wire. Each run
+uses 64 offsets per mode: DMG, standard CGB, fast CGB, and double-speed fast CGB.
+
+A separate in-process simulation runs the same exchange under lockstep input
+delivery, with asymmetric one-way delays up to 1,000/2,000 ms plus up to 500 ms
+of jitter. It holds emulation until the required remote input arrives, including
+when later packets arrive first. These are simulated latency tests; they
+do not exercise sockets or establish Steam networking support.
+
+The same test also runs two independent lockstep replicas over a test double
+for Steam's reliable, ordered message mode. Each replica checks a session
+hello (protocol, App ID, ROM identity, hardware mode, and launch parameters)
+before accepting inputs. The transport delays messages that would overtake a
+prior message and simulates loss followed by a retry. Both replicas must
+consume the same ordered inputs and reproduce the direct cable's exact echo
+result. Negative cases cover mismatched hellos, duplicate input, and late input
+after disconnect. This verifies the simulation only; it does not load the
+Steam SDK or use Steam's relay, matchmaking, or retransmission code.
+
+### Recorded results
+
+Five reproducible runs (default seed plus `20261229`, `3141592653`,
+`2654435769`, and `4294967295`) passed **1,280 direct exchange-and-echo
+trials**, **320 simulated latency sessions**, and **320 simulated
+Steam-style transport sessions**. Across the direct trials, all 256 possible
+byte values were transmitted. The highest-latency Steam-style case passed
+**80/80 sessions** at 1,000/2,000 ms one-way delays plus up to 500 ms of
+jitter and simulated loss. The slowest echo took 7.03 seconds of simulated
+wall time. The full local CTest suite passed 22/22, and the link verification
+test passed under UBSan.

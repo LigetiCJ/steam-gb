@@ -82,6 +82,7 @@ public:
     using CameraFrame = detail::PocketCamera::Frame;
     void set_camera_frame(const CameraFrame& frame) { camera_.set_frame(frame); }
     [[nodiscard]] std::uint64_t rom_identifier() const noexcept;
+    [[nodiscard]] std::span<const std::uint8_t> rom_image() const noexcept { return rom_; }
     [[nodiscard]] std::vector<std::uint8_t> battery_data() const;
     [[nodiscard]] bool restore_battery_data(std::span<const std::uint8_t> data) noexcept;
     [[nodiscard]] bool import_battery_ram(std::span<const std::uint8_t> data) noexcept;

@@ -1,10 +1,9 @@
 # Steam achievements and App ID setup
 
-Steam GB has a RAM-address achievement evaluator, an achievement submission
-service, and a fake Steam adapter for local tests. **The SDL executable does
-not yet link to the Steamworks SDK or submit real achievements.** The steps
-below describe what to wire into a product build and how to verify it before
-uploading a depot.
+Steam GB supports a single-ROM product build. A product can run entirely
+offline or use the optional Steamworks achievement adapter. A real Steam
+unlock requires the product's own App ID, published achievement definitions,
+and an authorized test account. You can build and test local play first.
 
 For a first-time walkthrough, start with the [Golden Path](GOLDEN_PATH.md).
 The [publishing examples](examples/README.md) include a worked handoff,
@@ -27,10 +26,9 @@ the App ID template, and steps to generate and test the example ROM.
 The build configuration gives the emulator an **expected** App ID. It does
 not set Steam's production runtime identity: Steam supplies that identity
 when the player launches the installed product from its library entry.
-After successful SDK initialization, compare `SteamUtils()->GetAppID()` to
-the expected ID before enabling achievement submission. On mismatch,
-disable Steam awards, log the expected and actual IDs, and leave local
-gameplay and saves available.
+After SDK initialization, the adapter checks the actual App ID before sending
+any achievements. A mismatch disables Steam awards and uses standalone local
+saves.
 
 Keep the Steam product tied to its bundled game. The standalone emulator can
 still open arbitrary ROM files, but those files must not earn a product's
@@ -56,51 +54,62 @@ product build. Imported or user-edited profiles
 must not be allowed to invent Steam API Names or substitute a trigger for a
 shipped rule.
 
-## 3. Wire the Steamworks SDK into the product build
+### Test profiles without Steam
 
-Download the SDK from Steamworks. Add an opt-in product build in
-[`CMakeLists.txt`](../CMakeLists.txt) that takes a local SDK directory and
-the product's expected App ID. Validate the App ID and require the matching
-SDK files when that build is enabled. Keep Steam headers and linking in the
-product's adapter target, outside `steamgb_core`. There is no existing
-Steamworks CMake switch in this repository yet.
+Use `--achievements path/to/rules.achievements` or put a sidecar named
+`My Game.gbc.achievements` beside `My Game.gbc` in a standalone build. The
+format starts with `steamgb-achievements 1`, then has one or more blocks:
 
-Implement [`SteamAchievementApi`](../include/steamgb/steam_achievements.hpp)
-with the real client calls:
-
-| Adapter operation | SDK behavior |
-| --- | --- |
-| `initialize()` | Call `SteamAPI_Init()`. Require a usable `SteamUserStats()` interface and verify the App ID. If initialization succeeds but validation fails, shut the API down before returning `false`. |
-| `get_achievement()` | Call `ISteamUserStats::GetAchievement()` to hydrate already-unlocked awards. Follow the installed SDK's stats-readiness contract; if it requires `RequestCurrentStats()`, wait for a successful `UserStatsReceived_t` callback before returning achievement state. |
-| `set_achievement()` | Call `ISteamUserStats::SetAchievement()` with the published API Name. A successful call stages the award; it does not confirm the store. |
-| `store_stats()` | Call `ISteamUserStats::StoreStats()` for the pending batch. Return whether Steam accepted the request. |
-| `run_callbacks()` | Call `SteamAPI_RunCallbacks()` on the owning thread. Translate `UserStatsStored_t` into the batch result and `UserAchievementStored_t` into an award notification. Only dispatch events for the product's App ID. Do not treat a notification as confirmation of the entire batch. |
-| `shutdown()` | Unregister callbacks and call `SteamAPI_Shutdown()` once after a successful initialization. |
-
-In the SDL runtime ([`src/main.cpp`](../src/main.cpp)), construct the adapter
-and `SteamAchievements` with that title's bundled rules. The adapter must
-outlive the session. Sample at a stable point after emulation has advanced,
-typically once per emulated frame, using a non-mutating memory read:
-
-```cpp
-// Inside the product's emulation loop, when an emulated frame is complete.
-achievements.sample([&bus](std::uint16_t address) {
-    return bus.peek8(address);
-});
+```text
+steamgb-achievements 1
+rule collect-token ACH_COLLECT_TOKEN and
+test 0xc000 8 le eq 0xa5
+end
 ```
 
-Use `checkpoint()` on a bounded cadence to retry transient set/store failures.
-Keep processing Steam callbacks even when no new emulated frame is produced.
-At orderly exit, give pending stores time to complete without indefinitely
-delaying shutdown. If Steam rejects stats as invalid, follow the SDK's
-refresh and reconciliation guidance before retrying. Do not issue
-`StoreStats()` every frame.
+Use `-` instead of an API name for a local-only rule. Use `and` or `or` to
+combine tests. A test specifies address, width (`8`, `16`, `32`), byte order
+(`le`, `be`), and predicate:
 
-Steam client offline mode and a missing Steam client are different tests:
-the running client may accept an award into its offline cache. If the API
-cannot initialize at all, local rule evaluation can still work, but the
-current service does not persist a queue of awards for later submission.
-Neither condition should block the game or local saves.
+- `eq`, `ne`, `lt`, `le`, `gt`, `ge` each take a comparison value.
+- `masked-eq` takes a comparison value followed by a mask.
+- `masked-set` and `masked-clear` each take a mask.
+
+Numbers are decimal or `0x` hexadecimal; `#` begins a comment. Local
+achievements are persisted separately from cartridge saves and are never
+queued for later submission as Steam achievements.
+
+## 3. Build the single-ROM product
+
+Configure with the exact ROM you will distribute and an optional reviewed
+profile. Linux product builds use OpenSSL Crypto for ROM verification; macOS
+and Windows use their system libraries.
+
+```sh
+cmake -S . -B build/my-game \
+  -DSTEAMGB_PACKAGE_APP=ON \
+  -DSTEAMGB_GAME_ROM="/path/to/My Game.gbc" \
+  -DSTEAMGB_GAME_PROFILE="/path/to/reviewed.achievements"
+cmake --build build/my-game --config Release
+cmake --install build/my-game --config Release --prefix dist/my-game
+```
+
+The build installs the game beside the executable or `Steam GB.app` and
+checks its contents against the compiled fingerprint. It accepts only the
+approved game, so it doesn't use `steamapp.ini`, a picker, or external
+achievement profiles. Use a canonical cartridge image without trailing
+padding or a dumper-specific bank layout. Rebuild the product whenever you
+change its ROM or profile. If the Linux package build cannot locate the
+license for your OpenSSL build, pass `-DSTEAMGB_OPENSSL_LICENSE=/path/to/LICENSE`.
+
+To add Steamworks, reconfigure with `-DSTEAMGB_STEAM_APP_ID=<your-app-id>`
+and `-DSTEAMGB_STEAMWORKS_SDK=/path/to/official/sdk`. Use target-compatible
+SDL and SDK builds, including both architectures for a universal macOS
+bundle. The adapter loads the SDK redistributable dynamically, verifies the
+App ID, and processes achievement callbacks on the emulation thread. Failed
+initialization falls back to standalone play. Client offline mode can still
+use Steam's cache; awards earned with no Steam connection to the client stay
+local.
 
 ## 4. Test with the development App ID file
 
@@ -146,9 +155,8 @@ Steam build. Never upload it to a depot or rely on it for production identity.
    `steam_api64.dll` for a 64-bit Windows build, `libsteam_api.dylib` for
    macOS, and `libsteam_api.so` for Linux. Use the layout and runtime search
    path required by that platform; on macOS, place the dylib in the app
-   bundle's `Contents/MacOS` and sign and notarize the complete bundle. A
-   directly linked build needs the runtime file even when the Steam client
-   is closed. Keep the SDK headers, import libraries, and uploader credentials
+   bundle's `Contents/MacOS` and sign and notarize the complete bundle. Keep
+   the SDK headers, import libraries, and uploader credentials
    out of the depots.
 3. In SteamPipe, target the game's own `AppID` and map the appropriate
    platform depot IDs. In Steamworks, set the launch executable and working
@@ -161,6 +169,27 @@ Steam build. Never upload it to a depot or rely on it for production identity.
    with Steam offline and the client closed, checking that local gameplay and
    saves still work. Verify the packaged build on Windows, macOS, and Linux
    before promoting it to the release branch.
+
+## 6. Configure Steam Input and Auto-Cloud
+
+- **Steam Input:** use a gamepad configuration that emits standard controller
+  buttons. Steam GB consumes those through SDL's gamepad interface. Test the
+  configuration and F1/Guide settings on Steam Deck before publishing your
+  official layout.
+- **Steam Auto-Cloud:** set one cross-platform root with a `battery.sgb` pattern,
+  no recursion, and subdirectory
+  `SteamGB/Steam-<APP_ID>/saves/{64BitSteamID}/<ROM_ID>`. Point the Windows root
+  at AppData Roaming, and use root overrides for `MacAppSupport` and
+  `LinuxXdgDataHome` with the same subdirectory. Use the 16-digit cartridge
+  directory name from the product's save folder as `<ROM_ID>`. Check the
+  resolved paths in Steamworks and test synchronization on the private branch.
+- The app uses an account-specific save directory when Steam identifies the
+  user, including in Steam's offline mode. Without an available account it
+  uses the separate `saves/standalone` slot. Don't sync that slot, player
+  two's saves, `battery.lock`, recovery copies, or settings. If a save changes
+  while the emulator runs, it leaves the changed file alone and tries to
+  preserve unsaved cartridge data in `battery-recovery*.sgb` at exit. Restore
+  a recovery copy explicitly with `--import-battery` and `--replace-save`.
 
 Steamworks references: [SDK setup and initialization](https://partner.steamgames.com/doc/sdk/api),
 [Stats and Achievements](https://partner.steamgames.com/doc/features/achievements),

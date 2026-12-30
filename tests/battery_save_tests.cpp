@@ -77,6 +77,7 @@ void test_battery_session(const std::filesystem::path& root) {
     }
 
     auto reloaded = load(rom_path);
+    std::filesystem::path recovery;
     {
         steamgb::BatterySave save(reloaded);
         check(save.open(root, error), "Could not reopen written save");
@@ -97,14 +98,38 @@ void test_battery_session(const std::filesystem::path& root) {
         reloaded.write(0x0000, 0x0A);
         reloaded.write(0xA013, 0xCC);
         check(!save.flush(error) && std::filesystem::file_size(save_path) == 3,
-              "Autosave overwrote a save externally changed during the session");
+               "Autosave overwrote a save externally changed during the session");
+        recovery = save.preserve_unsaved(error);
+        check(!recovery.empty() && std::filesystem::file_size(save_path) == 3,
+              "Conflict recovery did not preserve the canonical save");
     }
 
     auto fresh = load(rom_path);
-    steamgb::BatterySave corrupt(fresh);
-    check(!corrupt.open(root, error), "Accepted a malformed battery file");
-    check(!corrupt.flush(error) && std::filesystem::file_size(save_path) == 3,
-          "Failed load allowed overwriting an existing save");
+    {
+        steamgb::BatterySave corrupt(fresh);
+        check(!corrupt.open(root, error), "Accepted a malformed battery file");
+        check(!corrupt.flush(error) && std::filesystem::file_size(save_path) == 3,
+              "Failed load allowed overwriting an existing save");
+    }
+    // Move the damaged copy aside, then recover the complete cartridge data.
+    std::filesystem::rename(save_path, root / "damaged.sgb");
+    steamgb::BatterySave restored(fresh);
+    check(restored.open(root, error) && restored.import_battery(recovery, false, error),
+          "A compatible full cartridge save could not be restored");
+    const auto recovered = fresh.battery_data();
+    check(recovered[0x13] == 0xCC && recovered[0x2000] == 23,
+          "Complete recovery did not restore both SRAM and halted RTC");
+    check(!restored.import_battery(recovery, false, error),
+          "Complete save import replaced data without permission");
+    check(restored.import_battery(recovery, true, error), "Explicit complete save replacement failed");
+
+    rom[0x400] = 1;
+    const auto other_rom = root / "other.gb";
+    write_bytes(other_rom, rom);
+    auto different = load(other_rom);
+    steamgb::BatterySave other_save(different);
+    check(other_save.open(root, error) && !other_save.import_battery(recovery, true, error),
+          "A different ROM accepted the cartridge save");
 }
 
 } // namespace

@@ -28,6 +28,8 @@ public:
     virtual bool set_achievement(std::string_view api_name) = 0;
     virtual bool store_stats() = 0;
     virtual std::vector<SteamAchievementEvent> run_callbacks() = 0;
+    // Zero means no verified Steam account is available.
+    virtual std::uint64_t account_id() const noexcept { return 0; }
 };
 
 struct SteamAchievementRule {
@@ -45,6 +47,8 @@ public:
 
     // Called on the emulation thread. Pumps callbacks and submits new unlocks.
     void sample(const Evaluator::ReadByte& read_byte);
+    // Dispatch acknowledgments while gameplay is paused without evaluating or submitting awards.
+    void poll();
     // Retry failed submissions on a game checkpoint or other bounded cadence.
     void checkpoint();
     [[nodiscard]] bool steam_available() const noexcept { return available_; }

@@ -52,7 +52,7 @@ names a populated bank.
 | **MBC5**: normal and rumble | `$19`, `$1A` (+RAM), `$1B` (+RAM+battery), `$1C` (rumble), `$1D` (rumble+RAM), `$1E` (rumble+RAM+battery) | Fixed bank 0; switchable 9-bit ROM bank, split `$2000–2FFF` low 8 and `$3000–3FFF` high bit; bank 0 is legal in upper window. `$4000–5FFF` selects RAM bank. RAM enable via low nibble `$A`. Supports up to 512 ROM banks / 16 RAM banks. On rumble boards bit 3 of RAM-bank register is motor control, leaving 8 RAM bank bits. | Optional SRAM (8/32/64/128 KiB according to board/header); battery per type; rumble output event/state. | Documented. Avoid conflating rumble bit with RAM bank 3. MBC5 is the only Nintendo MBC explicitly guaranteed for CGB double-speed. [Pan Docs MBC5](https://gbdev.io/pandocs/MBC5.html). |
 | **MBC6** | `$20` | Two independent 8 KiB ROM/flash windows at `$4000–5FFF` and `$6000–7FFF`, each selecting one of 128 banks; two independent 4 KiB SRAM windows at `$A000–AFFF` and `$B000–BFFF`, each selecting one of 8 banks. Mapper controls RAM/flash enable, flash-vs-ROM selection, and flash write protection. Flash command sequences are bus writes through mapped windows, not a host-side save shortcut. | 1 MiB Macronix flash (with a hidden 256-byte region), SRAM, nonvolatile sector-0 protection. Flash erase/program/status/JEDEC modes. Cartridge is used by *Net de Get: Minigame @ 100*. | Detailed behavior documented in Pan Docs, but rare. Flash command timing/status and persistence need an isolated device implementation and extensive tests. [Pan Docs MBC6](https://gbdev.io/pandocs/MBC6.html); [Nintendo Power GB Memory reference](https://iceboy.a-singer.de/doc/np_gb_memory.html). |
 | **MBC7** | `$22` sensor+rumble+RAM+battery | Fixed bank 0; selectable ROM bank like MBC5 (Pan Docs says bank-0 mapping needs confirmation). `$A000–AFFF` is a register window, not flat RAM; `$B000–BFFF` appears to read `$FF` but needs confirmation. Two enable gates are required (writes in `$0000–1FFF` and `$4000–5FFF`); second gate is reported as enabled by `$40`. Register address uses bits 4–7 of A000 offset. | 256-byte 93LC56 serial EEPROM (16-bit words, shift-clocked command interface; EWEN/EWDS/READ/WRITE/ERASE/ERAL/WRAL); latched 2-axis accelerometer input (ADXL202E); rumble output. | EEPROM protocol is datasheet-grounded; sensor latch sequence and some register values are partly unconfirmed; numeric center/gravity are reported. Expose host sensor input with deterministic neutral default. [Pan Docs MBC7](https://gbdev.io/pandocs/MBC7.html), [93LC56 datasheet](https://ww1.microchip.com/downloads/en/DeviceDoc/21712C.pdf), [MBC7 research thread](https://gbdev.gg8.se/forums/viewtopic.php?id=448). |
-| **MMM01** multicart | `$0B`, `$0C` (+RAM), `$0D` (+RAM+battery) | Starts unmapped with the final 32 KiB (menu) exposed at `$0000–7FFF`; menu programs extended registers and enters locked mapped mode. Mapped mode behaves like MBC1 with configurable ROM/RAM masks, extra game-select bank bits, mapping-enable, and optional “multiplex” wiring that trades RAM-bank bits for larger game ROM. Total cart up to 8 MiB ROM/128 KiB RAM; per-game and total sizes differ. | Optional shared banked SRAM (only a small subset of released carts use it); menu/game selection and locked mapper state must be save-state-visible. | Rich register behavior documented; RAM while unmapped, one mapped-mode edge, and one bank mapping detail are explicitly unverified. Test released multicarts where available. [Pan Docs MMM01](https://gbdev.io/pandocs/MMM01.html), [MMM01 source wiki](https://wiki.tauwasser.eu/view/MMM01). |
+| **MMM01** multicart | `$0B`, `$0C` (+RAM), `$0D` (+RAM+battery) | Starts unmapped with the final 32 KiB (menu) exposed at `$0000–7FFF`; menu programs extended registers and enters locked mapped mode. Mapped mode behaves like MBC1 with configurable ROM/RAM masks, extra game-select bank bits, mapping-enable, and optional “multiplex” wiring that trades RAM-bank bits for larger game ROM. Total cart up to 8 MiB ROM/128 KiB RAM; per-game and total sizes differ. | Optional shared banked SRAM (only a small subset of released carts use it); menu/game selection and the mapper lock are volatile. | Rich register behavior documented; RAM while unmapped, one mapped-mode edge, and one bank mapping detail are explicitly unverified. Test released multicarts where available. [Pan Docs MMM01](https://gbdev.io/pandocs/MMM01.html), [MMM01 source wiki](https://wiki.tauwasser.eu/view/MMM01). |
 | **M161** multicart | No standard header code documented. Detect by a curated ROM database/signature or override, not by assuming `$0147`. | Entire `$0000–7FFF` is one selected 32 KiB ROM bank. A write in the ROM range selects from 8 banks using data low 3 bits; only the first write per power session takes effect. Starts at bank 0. | No SRAM. One-shot bank latch resets only on power cycle. | Documented via schematic/reverse engineering; only Mani 4-in-1 is known. [Pan Docs M161](https://gbdev.io/pandocs/M161.html), [M161 schematic](https://pics.tauwasser.eu/image/schematic-dmg-m161-m01-v10.pdDz). |
 | **HuC1** | `$FF` | MBC5-like 6-bit ROM bank and at least 2-bit RAM bank. `$0000–1FFF` selects RAM vs IR mode: `$0E` selects IR, any other value selects RAM (not an MBC1-style RAM enable). `$A000–BFFF` is SRAM in RAM mode, IR control/status in IR mode; `$6000–7FFF` appears unused. | SRAM+battery; IR LED output and receiver input. Default IR input should be deterministic and configurable. | Behavior documented by reverse-engineering; old web claims that HuC1 is MBC1-like are inaccurate. [Pan Docs HuC1](https://gbdev.io/pandocs/HuC1.html), [jrra HuC1 notes](https://jrra.zone/blog/huc1.html). |
 | **HuC3** | `$FE` | MBC5-like 7-bit ROM bank and RAM bank. `$0000–1FFF` chooses the A000 window mode: RAM read-only (`0`), RAM read/write (`$A`), RTC command/argument (`$B`), response (`$C`), semaphore (`$D`), IR (`$E`); other values are unmapped/open bus. RTC is a mailbox protocol to an MCU-like device, not MBC3's RTC register map. | SRAM+battery; clock/day counter, alarm/event storage, IR, tone/speaker hardware. | Core interface and several commands are documented/reverse-engineered; internal MCU, execution latency, alarm details, register map, tone behavior and mode leakage remain partly reported/uncertain. Emulate only observed contract initially; do not claim full MCU equivalence. [Pan Docs HuC-3](https://gbdev.io/pandocs/HuC3.html), [HuC-3 research thread](https://gbdev.gg8.se/forums/viewtopic.php?id=744). |
@@ -94,7 +94,7 @@ names a populated bank.
    Wisdom Tree title/header signatures; M161 and Bung curated signatures.
    Record which evidence selected the profile and its confidence.
 4. If evidence conflicts, return an “ambiguous/unsupported mapper” result with
-   candidates. Let a library database or explicit user override choose a
+   candidates. Let a curated hardware database or explicit user override choose a
    profile. Never silently assume ROM-only.
 5. A file whose length differs from `$0148`, a bad header checksum, or a known
    bad dump should produce warnings and diagnostic context; it should not by
@@ -118,8 +118,6 @@ struct CartridgeMapper {
     virtual void reset(ResetKind kind) = 0;
     virtual PersistentState export_persistent() const = 0;
     virtual bool import_persistent(const PersistentState&, Diagnostics&) = 0;
-    virtual SaveState save_state() const = 0;
-    virtual bool load_state(const SaveState&, Diagnostics&) = 0;
     virtual MapperInfo info() const = 0;
 };
 ```
@@ -141,12 +139,12 @@ boundaries and semantics:
   sensor, no received IR, no-op output, fixed camera frame). Side effects are
   emitted as timestamped events when useful; mapper code must not depend on UI,
   wall-clock APIs, or Steam.
-- **Persistent state vs save state:** battery RAM, EEPROM, flash contents and
+- **Cartridge persistence:** battery RAM, EEPROM, flash contents and
   protection, RTC live counters/halt/carry and persisted time anchor belong in
   a mapper-aware persistent payload. Volatile bank registers, RTC latch
   snapshots, serial shift phases, flash command/status state, sensor latch,
-  capture progress, and MCU/mailbox phase belong in versioned save states.
-  Persistent data must not be overwritten by loading a save state.
+  capture progress, and MCU/mailbox phase stay in memory and are reset according
+  to hardware behavior.
 - **Metadata:** `MapperInfo` reports family, wiring variant, header code,
   features, identification evidence/confidence, peripheral availability,
   persistence regions/sizes, and known limitations.
@@ -162,14 +160,14 @@ boundaries and semantics:
 ## Phased implementation order
 
 1. **Mapper boundary and metadata** — separate image/header parsing,
-   identification, mapper state, storage, peripheral injection, persistence,
-   and save-state hooks. Add explicit unsupported/ambiguous diagnostics. Keep
+    identification, mapper state, storage, peripheral injection, and persistence.
+    Add explicit unsupported/ambiguous diagnostics. Keep
    behavior parity for currently supported ROM-only/MBC1 cases while refactoring.
 2. **Core licensed families** — finish No-MBC RAM, MBC1 standard and large-ROM
    wiring, then MBC1M; add MBC2 nibble RAM and MBC3 basic/RAM/RTC. Cover header
    flags and all size boundaries before moving on.
 3. **Broad common compatibility** — MBC5 normal/rumble, expanded MBC30, then
-   MMM01 and M161 multicarts. Include battery save formats and state roundtrips.
+    MMM01 and M161 multicarts. Test battery save round trips across launches.
 4. **Dedicated devices** — MBC7 EEPROM+accelerometer+rumble; MBC6 flash; Pocket
    Camera capture+image input; HuC1 IR; HuC3 RTC/mailbox/IR/tone in verified
    increments. Keep each peripheral testable without a game ROM or frontend.
@@ -198,15 +196,15 @@ differences.
 | --- | --- |
 | Loader and identification | Every official `$0147` code and unsupported code; raw header retention; ROM/RAM size codes including `$52–54` and disputed RAM `$01`; file shorter/longer than declared size; invalid checksum; truncated header; database/override precedence; ambiguous MBC1M/MBC30/EMS/Wisdom Tree/M161/Bung cases; unknown never falls back silently. |
 | Bank-window fundamentals | Per mapper, verify reset bank(s), low/high boundary addresses, every register range and alias, ignored bits, write-only controls, bank-zero behavior, bank masking/open-bus policy, short/non-power-of-two images, all populated ROM bank identities, reads outside device windows, and `$A000–BFFF` windows. |
-| RAM and persistence | Disabled reads/writes; enable/disable sequences; bank isolation and wrap/mask behavior; exact capacities; MBC2 512 nibble cells and echo; battery vs non-battery metadata; RAM/EEPROM/flash import/export size validation; corrupted/truncated payload; atomic save interruption; loading states never clobbers persistent data. |
+| RAM and persistence | Disabled reads/writes; enable/disable sequences; bank isolation and wrap/mask behavior; exact capacities; MBC2 512 nibble cells and echo; battery vs non-battery metadata; RAM/EEPROM/flash import/export size validation; corrupted/truncated payload; atomic save interruption; rejected imports never clobber persistent data. |
 | MBC1 variants | Standard mode 0/1 ROM/RAM behavior; zero low register; full 5-bit translation before physical mask; 1 MiB+ large-ROM wiring; RAM size constraints; MBC1M bank `$10/$20/$30` selection and per-game fixed window; heuristic false positives and override. |
 | RTCs | MBC3 latch only on 0→1 sequence; stable latched reads while live clock advances; seconds/minutes/hours/day carry, halt and carry-clear; RTC access gating; invalid writes/masking; MBC30 expanded banks/RAM; save/load and power-cycle persistence; emulated-time determinism and optional wall-time catch-up policy. |
 | MBC5 and output | 9th ROM bank bit, bank 0 in switchable window, all 16 RAM banks; rumble bit 3 separation from RAM bank; rumble transitions and no attached sink; CGB double-speed cycle advancement. |
-| MBC6 flash | Independent A/B ROM and RAM bank windows; ROM/flash select; enable/write-protect gates; AA/55 command unlocks; ID/status modes; program and sector/chip/hidden-region erase; 128-byte alignment/commit; busy/complete/timeout status; protected sector 0; reset/save-state during command; persistence after restart. |
-| MBC7 serial EEPROM and sensor | Both RAM enables; register address aliases; accelerometer erase/latch/read and neutral default; 93LC56 bit order, CS/CLK/DI/DO, EWEN/EWDS, read/write/erase/all operations, write busy/ready; EEPROM persistence; rumble output; restore mid-serial transaction. |
+| MBC6 flash | Independent A/B ROM and RAM bank windows; ROM/flash select; enable/write-protect gates; AA/55 command unlocks; ID/status modes; program and sector/chip/hidden-region erase; 128-byte alignment/commit; busy/complete/timeout status; protected sector 0; reset during command; persistence after restart. |
+| MBC7 serial EEPROM and sensor | Both RAM enables; register address aliases; accelerometer erase/latch/read and neutral default; 93LC56 bit order, CS/CLK/DI/DO, EWEN/EWDS, read/write/erase/all operations, write busy/ready; EEPROM persistence and reset mid-transaction; rumble output. |
 | Multicarts | MMM01 menu boot from final 32 KiB, mapping lock, masks, game selection, multiplex mode, MBC1-compatible game mapping, RAM sharing; M161 whole 32 KiB switch, data mask and exactly one write per power cycle; per-game header/vector tests. |
 | HuC and alternate interfaces | HuC1 SRAM-vs-IR mode, transmitter and received-light states; HuC3 RAM read-only/read-write, mode `$B/$C/$D` handshake, command completion and RTC persistence, IR and tone sinks; unsupported modes and leaked/open-bus bits policy. |
-| Camera and TAMA5 | Pocket Camera mirrored registers, read/write behavior, trigger/abort/busy timing, RAM visibility while capturing, image conversion determinism and image-source failure; TAMA5 unlock/status handshake, nibble RAM read/write, RTC pages, alarms, tone, reset and save-state mid-command. Unverified cases must be labeled rather than asserted as pass. |
+| Camera and TAMA5 | Pocket Camera mirrored registers, read/write behavior, trigger/abort/busy timing, RAM visibility while capturing, image conversion determinism and image-source failure; TAMA5 unlock/status handshake, nibble RAM read/write, RTC pages, alarms, tone, and reset mid-command. Unverified cases must be labeled rather than asserted as pass. |
 | Reported/unlicensed mappings | EMS candidate detection vs ordinary MBC5 `$1B`; configure protocol and OR mask; Wisdom Tree address-derived bank, full-window switching, duplicated entry/header cases; Bung MBC1/MBC5 mode switch and `$A000/$A100` setup; no behavior inferred for other unlicensed families absent evidence. |
 | Integration and determinism | CPU reads/writes through machine bus, DMA from all mapper windows, reset/power-cycle distinctions, state serialization/version compatibility, timestamped output events, no-device operation, replay same inputs/cycles yields same mapper state and outputs. |
 | External compatibility | Appropriate Mooneye/Blargg and mapper-specific tests where available; representative MBC1/2/3/5 games and peripherals; reports against hardware or trusted emulator behavior. Review licenses before fetching, distributing, or bundling assets. |

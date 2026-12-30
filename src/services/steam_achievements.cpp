@@ -95,6 +95,10 @@ void SteamAchievements::checkpoint() {
     submit();
 }
 
+void SteamAchievements::poll() {
+    if (available_) pump();
+}
+
 bool SteamAchievements::is_unlocked(std::string_view id) const noexcept {
     return evaluator_.is_unlocked(id);
 }

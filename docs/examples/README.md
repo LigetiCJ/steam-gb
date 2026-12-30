@@ -8,6 +8,7 @@ Steamworks SDK.
 | --- | --- |
 | [Publisher handoff](PUBLISHER_HANDOFF.md) | Describe your game, App ID, achievement, and release expectations for a developer. |
 | [App ID template](steam_appid.txt.example) | Create a development-only `steam_appid.txt` with your real App ID. |
+| [Example achievement profile](steamworks-example.achievements) | Load the sample trigger with `--achievements`, or compile it into a local product test build. |
 | [Original ROM generator](../../tests/support/steamworks_test_rom.hpp) | Reproduce the example ROM from source without downloading any game. |
 | [DMG and CGB smoke tests](../../tests/steamworks_smoke_tests.cpp) | See the test ROM drive the achievement service through a fake Steam client. |
 

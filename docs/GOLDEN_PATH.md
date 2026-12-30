@@ -6,8 +6,10 @@ emulator handling the controls, video, audio, and saves in the background.
 
 **What works today:** Steam GB can play `.gb` and `.gbc` files, save
 battery-backed game data, and [open a bundled ROM on launch](../README.md#bundling-a-rom).
-It can also test achievement rules locally without Steam. **What still needs
-a developer:** connecting the product build to Steamworks for real achievements.
+It can also [test achievement rules locally](STEAM_DISTRIBUTION_GUIDE.md#test-profiles-without-steam)
+or [build a single-ROM Steamworks product](STEAM_DISTRIBUTION_GUIDE.md#3-build-the-single-rom-product).
+**What still needs Steamworks access:** configuring the App ID and testing
+real unlocks and Steam Cloud through a private branch.
 
 ## 1. Play your game outside Steam
 

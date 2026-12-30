@@ -38,6 +38,10 @@ Users are responsible for obtaining permission and complying with applicable
 law and Steam's terms. To the fullest extent permitted by law, the Steam GB
 developers are not liable for actions taken by users of the emulator.
 
+**Steam and Valve disclaimer:** Steam GB is an independent project. It is not
+verified by, affiliated with, endorsed by, or otherwise associated with Steam
+or Valve Software in any way.
+
 ## Bundling a ROM
 
 Place your `.gb` or `.gbc` beside the executable (beside `Steam GB.app` on
@@ -58,6 +62,10 @@ is no config and no nearby ROM, it opens the file picker.
 
 `steamapp.ini` selects content. Steamworks' development-only
 `steam_appid.txt` contains the numeric App ID and should stay out of depots.
+
+For distribution, use the [single-ROM product build](docs/STEAM_DISTRIBUTION_GUIDE.md#3-build-the-single-rom-product).
+It opens the compiled game's approved ROM directly. Steamworks is optional;
+the product can be built and played entirely offline.
 
 ## About
 
@@ -99,6 +107,13 @@ The intended controls are the arrow keys for movement, **Z**/**X** for A/B,
 controller maps its D-pad, South/East face buttons, Back, and Start buttons to
 the same inputs. Steam is not required for single-player runtime use.
 
+In current builds, press **F1**, an unmapped right-stick click, or Guide
+(when delivered to the game) to
+remap keyboard and controller buttons, set volume or scaling, toggle
+fullscreen, and opt out of achievement tracking. Settings persist locally.
+Standalone builds can read [local achievement profiles](docs/STEAM_DISTRIBUTION_GUIDE.md#test-profiles-without-steam)
+and keep unlocked IDs locally.
+
 The SDL runtime selects DMG or CGB from the cartridge header and starts from
 the corresponding post-boot state. Use `--model cgb` to run a monochrome
 cartridge in CGB compatibility mode or `--model dmg` for a dual-mode game.
@@ -121,6 +136,10 @@ per-ROM save path under the SDL user data directory and writes changes
 atomically every five seconds and on clean exit. A running RTC catches up when
 you reopen the game; a halted RTC stays halted.
 
+Steam GB preserves the original hardware's play experience: progress is
+saved through the game's own save system. Emulator save states and rewind are
+out of scope.
+
 Import a raw cartridge RAM dump with:
 
 ```sh
@@ -131,6 +150,23 @@ The dump must match the cartridge's RAM size (EEPROM size for MBC7 and TAMA5).
 If a save already exists, append `--replace-save` to explicitly replace
 its RAM or EEPROM; the app keeps a numbered backup and preserves RTC and MBC6
 flash state.
+
+Use `--import-battery path/to/battery.sgb` to restore a complete cartridge
+save for the same ROM. Add `--replace-save` to back up and replace an existing
+file. If the save changes externally during play, Steam GB tries to preserve
+the unsaved cartridge data as `battery-recovery*.sgb` instead of overwriting the
+other copy.
+
+### Local link cable (experimental)
+
+Run `steam-gb --local-link` with a bundled game, or pass
+`steam-gb path/to/game.gbc --local-link` to a standalone build. The two screens
+run the same ROM with independent cartridge saves. Player two uses a second
+controller or **WASD**, **F**/**G** (A/B), **Q** (Select), and **E** (Start).
+Only player one's audio is played. Enter the game's own link mode on both
+screens. The CPUs interleave at instruction boundaries, so timing-sensitive
+games may differ from a physical cable. This mode does not use Steam or the
+network.
 
 ## Documentation
 
