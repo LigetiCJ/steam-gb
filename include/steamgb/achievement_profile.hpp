@@ -51,7 +51,7 @@ struct Condition {
 };
 
 struct Rule {
-    // IDs are API names: 1-64 ASCII letters, digits, '_', '-', or '.', starting
+    // Stable local IDs: 1-64 ASCII letters, digits, '_', '-', or '.', starting
     // with a letter or digit. IDs must be unique within an Evaluator.
     std::string id;
     Composition composition{Composition::And};
@@ -77,6 +77,8 @@ public:
     [[nodiscard]] std::vector<std::string> evaluate(const ReadByte& read_byte);
 
     [[nodiscard]] bool is_unlocked(std::string_view id) const noexcept;
+    // Hydrate an already-unlocked rule without emitting a new unlock.
+    void mark_unlocked(std::string_view id) noexcept;
     [[nodiscard]] std::size_t rule_count() const noexcept;
 
     // Retains rules while clearing edge history and one-shot unlock state.

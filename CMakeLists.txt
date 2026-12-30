@@ -20,6 +20,7 @@ add_library(steamgb_core
     src/core/ppu.cpp
     src/core/serial.cpp
     src/services/achievement_profile.cpp
+    src/services/steam_achievements.cpp
     src/services/battery_save.cpp
 )
 
@@ -104,6 +105,11 @@ if(STEAMGB_BUILD_TESTS)
     target_link_libraries(steamgb_achievement_profile_tests PRIVATE steamgb_core)
     target_compile_features(steamgb_achievement_profile_tests PRIVATE cxx_std_20)
     add_test(NAME steamgb_achievement_profile_tests COMMAND steamgb_achievement_profile_tests)
+
+    add_executable(steamgb_steamworks_smoke_tests tests/steamworks_smoke_tests.cpp)
+    target_link_libraries(steamgb_steamworks_smoke_tests PRIVATE steamgb_core)
+    add_test(NAME steamgb_steamworks_smoke_dmg COMMAND steamgb_steamworks_smoke_tests dmg)
+    add_test(NAME steamgb_steamworks_smoke_cgb COMMAND steamgb_steamworks_smoke_tests cgb)
 
     add_executable(steamgb_cpu_regression_tests
         tests/cpu_regression_tests.cpp

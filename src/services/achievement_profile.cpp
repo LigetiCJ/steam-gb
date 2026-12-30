@@ -230,6 +230,13 @@ std::size_t Evaluator::rule_count() const noexcept {
     return states_.size();
 }
 
+void Evaluator::mark_unlocked(std::string_view id) noexcept {
+    const auto found = std::find_if(states_.begin(), states_.end(), [&](const State& state) {
+        return state.rule.id == id;
+    });
+    if (found != states_.end()) found->unlocked = true;
+}
+
 void Evaluator::reset() noexcept {
     for (auto& state : states_) {
         state.previous_match = false;

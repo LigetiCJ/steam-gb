@@ -63,8 +63,10 @@ See [DESIGN.md](DESIGN.md) for architecture and milestones, and
 [docs/REFERENCES.md](docs/REFERENCES.md) for hardware documentation.
 Mapper coverage, research status, and validation strategy are tracked in
 [docs/MAPPER_IMPLEMENTATION_PLAN.md](docs/MAPPER_IMPLEMENTATION_PLAN.md).
-Steam app identity, achievements, packaging, and integration blockers are tracked
-in [docs/STEAMWORKS_INTEGRATION_PLAN.md](docs/STEAMWORKS_INTEGRATION_PLAN.md).
+Publishing your own game? Start with the [Golden Path](docs/GOLDEN_PATH.md)
+and the [worked examples](docs/examples/README.md). The
+[technical Steam guide](docs/STEAM_DISTRIBUTION_GUIDE.md) covers App ID setup,
+achievement wiring, and private beta testing.
 PPU timing, rendering phases, and bus integration blockers are tracked in
 [docs/PPU_IMPLEMENTATION_PLAN.md](docs/PPU_IMPLEMENTATION_PLAN.md).
 Local test-ROM downloads and their license/redistribution notes are listed in

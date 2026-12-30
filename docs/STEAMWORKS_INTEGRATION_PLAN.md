@@ -14,7 +14,7 @@ Steamworks notes below refer to Valve's public documentation. Anything marked **
 
 1. Create a distinct Steam **Game** application for each separately listed title. An App is the library/store/community identity; one product generally maps to one App ID. Keep a release manifest per product containing its App ID, platform executables/depot layout, bundled game-content revision, achievement profile revision, and approved rule-ID-to-API-name mapping. Do not derive the App ID from a ROM, profile, command-line option, environment variable, or user setting.
 2. Launch the product's normal executable from its Steam library entry. Initialize Steamworks once in the process. Optionally call `SteamAPI_RestartAppIfNecessary()` as the first Steamworks call when direct launches should relaunch through Steam; if it returns true, exit promptly. If Steam cannot initialize, continue in standalone/offline gameplay mode and disable Steam-dependent features. Do not make Steam login or network availability a gate for local play.
-3. The SDK documents `steam_appid.txt` beside the executable as a **developer testing aid** for direct/debugger launches, and explicitly says not to ship it. Use the actual product App ID in local test setups, remove the file from every uploaded depot, and test the installed Steam launch path as well. It is not a production identity-switching mechanism.
+3. The SDK documents `steam_appid.txt` in the process working directory as a **developer testing aid** for direct/debugger launches, and explicitly says not to ship it. Use the actual product App ID in local test setups, remove the file from every uploaded depot, and test the installed Steam launch path as well. It is not a production identity-switching mechanism. See the [Steam distribution guide](STEAM_DISTRIBUTION_GUIDE.md) for the product setup procedure.
 4. Do not advertise or implement “App ID override” as a supported generic-emulator capability. The supported model here is a build/configuration tied to its own listing's App ID. `steam_appid.txt` is only for development; it does not turn arbitrary games launched by a generic emulator into supported per-game Steam products.
 
 ### Testing checklist
@@ -25,6 +25,33 @@ Steamworks notes below refer to Valve's public documentation. Anything marked **
 - Exercise achievements with test accounts: locked at first launch, unlock and notification, relaunch persistence, already-unlocked state, and store failure/retry. Keep a documented test-only clear/reset procedure; never expose reset functionality in the public build.
 - Test Steam online, Steam client offline mode, Steam client not running, no network, and API initialization failure separately. Verify single-player works in all cases, and verify no `steam_appid.txt`, SDK headers, uploader credentials, or developer-only data enter release depots.
 - Run the packaged build on every supported OS and CPU architecture, not just the developer machine. Confirm that missing Steam runtime files degrade gracefully rather than preventing gameplay.
+
+### Local SDK-free smoke test
+
+With `STEAMGB_BUILD_TESTS=ON`, run the DMG and CGB tests:
+
+```sh
+cmake -S . -B build/steamworks-smoke -DSTEAMGB_BUILD_APP=OFF -DSTEAMGB_BUILD_TESTS=ON
+cmake --build build/steamworks-smoke --config Debug
+ctest --test-dir build/steamworks-smoke -C Debug -R steamgb_steamworks_smoke --output-on-failure
+```
+
+Both tests generate the same original ROM into a temporary directory and run
+it through the cartridge loader, CPU, memory bus, and joypad input. The ROM
+chooses its path from the boot register values, checks independent WRAM banks
+on CGB, and writes the achievement marker only after an A-button press. To
+keep a copy for local debugging, run the built `steamgb_steamworks_smoke_tests`
+executable with `--write-rom build/steamworks-smoke.gb`.
+
+`SteamAchievements` drives the reviewed rule-to-API-name mappings through an
+SDK-independent client interface. The test-only fake models license and
+catalog checks, cached account state across relaunches in the test, callbacks,
+set/store rejection and retry, Steam-offline caching and reconnection, and
+initialization failure. A test uses two unlocks to verify they share a single
+store request. Checkpoints retry failures; ordinary frame sampling doesn't
+retry a failing request every frame. If Steam can't initialize, earned awards
+remain local to that session. The fake doesn't link to Steam or exercise
+Valve's overlay, Steam Cloud, Steam Input, or networking.
 
 ## Runtime packaging: Windows, macOS, Linux
 
@@ -110,7 +137,7 @@ The Steamworks client API does **not** require embedding a publisher Web API key
 5. **Offline semantics:** decide whether awards earned while Steam is completely unavailable are intentionally lost for Steam purposes or queued locally for replay. Test the chosen behavior without making Steam a gameplay dependency.
 6. **Cross-platform deliverability:** per-OS library, architecture, signing, runtime search-path, and Steam launch validation are release gates. Missing redistributables, a leaked development app-id file, or an unsupported ABI blocks that platform depot.
 7. **Cloud conflicts, profile imports, and saves:** no Cloud rollout until file selection, schema migration, conflict recovery, and privacy are designed. Imported-profile size/schema/security validation is required before enabling imports in a consumer build.
-8. **Achievement-state hydration:** the current profile evaluator has no API to initialize rule state from Steam's already-unlocked achievements. Add an explicit hydration/persistence boundary or have the adapter suppress already-unlocked triggers before evaluation; otherwise existing Steam unlocks may be re-evaluated or shown as locked after launch.
+8. **SDK wiring:** local smoke tests verify achievement-state hydration through the fake. The product executable still needs a Steamworks SDK adapter and calls to sample and checkpoint its bundled profile.
 9. **Link cable:** serial timing, transport packetization, peer/lobby UX, suspend/resume, and latency behavior are unimplemented. Do not list online link cable as supported until end-to-end compatibility tests pass on the Steamworks networking path.
 10. **Store review and release readiness:** App configuration, content, supported platforms, and actual Steam-launched gameplay must be ready for Valve's review and the account's current release prerequisites. Release timing and requirements can change; verify them in the partner portal at submission time.
 
