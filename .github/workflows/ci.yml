@@ -70,7 +70,7 @@ jobs:
           if ($IsMacOS) {
             $app = "$root/Steam GB.app"
             $program = "$app/Contents/MacOS/Steam GB"
-            lipo -verify_arch arm64 x86_64 $program
+            lipo $program -verify_arch arm64 x86_64
             codesign --force --sign - $app
             codesign --verify $app
           } elseif ($IsWindows) {
