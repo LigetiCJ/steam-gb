@@ -27,6 +27,17 @@ download you trust, try opening it and then use **System Settings → Privacy &
 Security → Open Anyway**. On Linux, if the desktop file picker is unavailable,
 launch from a terminal with the ROM path as shown above.
 
+## Use and liability disclaimer
+
+Steam GB is intended for new game projects. Do not use it to add an existing
+game to Steam without explicit legal consent from the original owners of the
+applicable intellectual property or content, or from their authorized
+representatives.
+
+Users are responsible for obtaining permission and complying with applicable
+law and Steam's terms. To the fullest extent permitted by law, the Steam GB
+developers are not liable for actions taken by users of the emulator.
+
 ## Bundling a ROM
 
 Place your `.gb` or `.gbc` beside the executable (beside `Steam GB.app` on

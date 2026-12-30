@@ -11,6 +11,8 @@ a developer:** connecting the product build to Steamworks for real achievements.
 
 ## 1. Play your game outside Steam
 
+Before packaging a game, read the [use and liability disclaimer](../README.md#use-and-liability-disclaimer).
+
 Use the `.gb` or `.gbc` file you made or have permission to distribute. Keep a
 copy of that exact file so your developer and testers are all using the same
 version. Use the [README build instructions](../README.md#build) or ask your
