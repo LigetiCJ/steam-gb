@@ -4,11 +4,10 @@ Start with a finished Game Boy or Game Boy Color game file. The goal is for a
 player to click **Play** in Steam and go straight into **your game**, with the
 emulator handling the controls, video, audio, and saves in the background.
 
-**What works today:** Steam GB can play `.gb` and `.gbc` files and save
-battery-backed game data. It can also test achievement rules locally without
-Steam. **What still needs a developer:** a build that opens your bundled game
-automatically and connects to Steamworks for real achievements. Copying an App
-ID into a text file cannot turn the current standalone emulator into that build.
+**What works today:** Steam GB can play `.gb` and `.gbc` files, save
+battery-backed game data, and [open a bundled ROM on launch](../README.md#bundling-a-rom).
+It can also test achievement rules locally without Steam. **What still needs
+a developer:** connecting the product build to Steamworks for real achievements.
 
 ## 1. Play your game outside Steam
 

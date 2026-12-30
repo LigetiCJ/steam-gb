@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -73,6 +74,87 @@ std::string pick_rom(std::string& error) {
 
 std::filesystem::path utf8_path(std::string_view text) {
     return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+
+std::string_view trim(std::string_view text) {
+    constexpr std::string_view whitespace = " \t\r\n";
+    const auto first = text.find_first_not_of(whitespace);
+    return first == std::string_view::npos
+        ? std::string_view{}
+        : text.substr(first, text.find_last_not_of(whitespace) - first + 1);
+}
+
+bool has_rom_extension(const std::filesystem::path& path) {
+    auto extension = path.extension().u8string();
+    for (auto& letter : extension) {
+        if (letter >= u8'A' && letter <= u8'Z') letter += u8'a' - u8'A';
+    }
+    return extension == u8".gb" || extension == u8".gbc";
+}
+
+std::filesystem::path startup_rom() {
+    const auto* base = SDL_GetBasePath();
+    if (!base) throw std::runtime_error(SDL_GetError());
+    // SDL returns a trailing separator, so remove the empty final component.
+    auto directory = utf8_path(base).parent_path();
+#ifdef __APPLE__
+    // For the packaged app, look beside the .app rather than inside it.
+    if (directory.filename() == "Resources" && directory.parent_path().filename() == "Contents") {
+        const auto bundle = directory.parent_path().parent_path();
+        if (bundle.extension() == ".app") directory = bundle.parent_path();
+    }
+#endif
+    const auto config_path = directory / "steamapp.ini";
+    if (std::filesystem::exists(config_path)) {
+        if (!std::filesystem::is_regular_file(config_path)) {
+            throw std::runtime_error("steamapp.ini must be a regular file.");
+        }
+        std::ifstream config(config_path);
+        if (!config) throw std::runtime_error("Could not read steamapp.ini.");
+
+        std::filesystem::path rom;
+        std::string line;
+        bool first_line = true;
+        while (std::getline(config, line)) {
+            std::string_view entry = line;
+            if (first_line && entry.starts_with("\xEF\xBB\xBF")) entry.remove_prefix(3);
+            first_line = false;
+            entry = trim(entry);
+            if (entry.empty() || entry.starts_with('#') || entry.starts_with(';')) continue;
+            const auto separator = entry.find('=');
+            if (separator == std::string_view::npos || trim(entry.substr(0, separator)) != "rom" ||
+                !rom.empty()) {
+                throw std::runtime_error("steamapp.ini accepts one setting: rom=path/to/game.gbc");
+            }
+            auto value = trim(entry.substr(separator + 1));
+            if (value.size() >= 2 && value.starts_with('"') && value.ends_with('"')) {
+                value = value.substr(1, value.size() - 2);
+            }
+            const auto path = utf8_path(value);
+            if (!has_rom_extension(path)) {
+                throw std::runtime_error("The rom setting in steamapp.ini must point to a .gb or .gbc file.");
+            }
+            if (path.has_root_path() && !path.is_absolute()) {
+                throw std::runtime_error("The rom setting in steamapp.ini must use a relative or fully qualified path.");
+            }
+            rom = directory / path;
+        }
+        if (!config.eof()) throw std::runtime_error("Could not finish reading steamapp.ini.");
+        if (rom.empty()) throw std::runtime_error("steamapp.ini has no rom setting.");
+        if (!std::filesystem::is_regular_file(rom)) {
+            throw std::runtime_error("The ROM selected in steamapp.ini was not found.");
+        }
+        return rom;
+    }
+
+    std::filesystem::path first;
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        const auto name = entry.path().filename();
+        if (has_rom_extension(name) && (first.empty() || name < first) && entry.is_regular_file()) {
+            first = name;
+        }
+    }
+    return first.empty() ? first : directory / first;
 }
 
 struct InputState {
@@ -237,7 +319,8 @@ int main(int argc, char** argv) {
     std::optional<steamgb::Model> requested_model;
     auto mapper = steamgb::MapperOverride::automatic;
     const auto usage = [] {
-        std::cout << "Open a ROM: run steam-gb without arguments for the file picker.\n"
+        std::cout << "Without arguments, Steam GB opens the ROM in steamapp.ini, the first\n"
+                     "nearby .gb or .gbc file, or a file picker if neither exists.\n"
                      "Usage: steam-gb <game.gb|game.gbc> "
                      "[--model dmg|cgb] [--mapper mbc30|m161|wisdom-tree] "
                      "[--import-save <raw.sav> [--replace-save]]\n"
@@ -286,26 +369,35 @@ int main(int argc, char** argv) {
     const SdlLifetime sdl;
     SDL_SetAppMetadata("Steam GB", STEAMGB_VERSION, "com.steamgb.player");
     std::string error;
-    const bool use_picker = argc < 2;
+    const bool automatic_launch = argc < 2;
     const auto report_launch_error = [&](const char* title, const std::string& message) {
         std::cerr << title << ": " << message << '\n';
-        if (use_picker) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, message.c_str(), nullptr);
+        if (automatic_launch) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title, message.c_str(), nullptr);
         return 1;
     };
-    std::string rom_path;
-    if (use_picker) {
-        if (!SDL_Init(SDL_INIT_VIDEO)) {
-            return report_launch_error("Video initialization failed", SDL_GetError());
+    std::filesystem::path rom_path;
+    bool picker_opened = false;
+    if (automatic_launch) {
+        try {
+            rom_path = startup_rom();
+        } catch (const std::exception& exception) {
+            return report_launch_error("Unable to select a ROM", exception.what());
         }
-        rom_path = pick_rom(error);
         if (rom_path.empty()) {
-            return error.empty() ? 0 : report_launch_error("Unable to choose a ROM", error);
+            if (!SDL_Init(SDL_INIT_VIDEO)) {
+                return report_launch_error("Video initialization failed", SDL_GetError());
+            }
+            picker_opened = true;
+            rom_path = utf8_path(pick_rom(error));
+            if (rom_path.empty()) {
+                return error.empty() ? 0 : report_launch_error("Unable to choose a ROM", error);
+            }
         }
     } else {
-        rom_path = argv[1];
+        rom_path = utf8_path(argv[1]);
     }
     steamgb::Cartridge cartridge;
-    if (!steamgb::Cartridge::load(utf8_path(rom_path), cartridge, error, mapper)) {
+    if (!steamgb::Cartridge::load(rom_path, cartridge, error, mapper)) {
         return report_launch_error("Unable to load cartridge", error);
     }
 
@@ -356,7 +448,7 @@ int main(int argc, char** argv) {
     else if (model == steamgb::Model::cgb) cpu.reset_cgb();
     else cpu.reset_dmg();
 
-    if (!SDL_Init(SDL_INIT_GAMEPAD | (use_picker ? 0 : SDL_INIT_VIDEO))) {
+    if (!SDL_Init(SDL_INIT_GAMEPAD | (picker_opened ? 0 : SDL_INIT_VIDEO))) {
         return report_launch_error("SDL initialization failed", SDL_GetError());
     }
 

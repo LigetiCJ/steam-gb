@@ -12,9 +12,10 @@
    | macOS 11 or newer (Apple Silicon or Intel) | `steam-gb-macos-universal.zip` | `Steam GB.app` |
    | Linux 64-bit (Ubuntu 22.04 or equivalent/newer) | `steam-gb-linux-x64.tar.gz` | `steam-gb`, or run `./steam-gb` from the extracted folder |
 
-3. In the file picker, choose a `.gb` or `.gbc` ROM that you have permission
-   to use. The downloads include SDL3 but no games. You do not need Steam or
-   build tools. You can also pass a ROM path directly,
+3. Use a `.gb` or `.gbc` ROM that you have permission to use. Current builds
+   can [open a ROM beside the emulator automatically](#bundling-a-rom);
+   otherwise, choose one in the file picker. Downloads include SDL3 but no
+   games. You do not need Steam or build tools. You can also pass a ROM path directly,
    for example `./steam-gb "My Game.gbc"` on Linux or
    `.\steam-gb.exe "My Game.gbc"` in PowerShell.
 4. Play with the **arrow keys**, **Z** (A), **X** (B), **Backspace** (Select),
@@ -25,6 +26,27 @@ On macOS the app is ad hoc signed and is not notarized. If macOS blocks a
 download you trust, try opening it and then use **System Settings → Privacy &
 Security → Open Anyway**. On Linux, if the desktop file picker is unavailable,
 launch from a terminal with the ROM path as shown above.
+
+## Bundling a ROM
+
+Place your `.gb` or `.gbc` beside the executable (beside `Steam GB.app` on
+macOS). With no command-line ROM path, Steam GB opens the first ROM in
+filename order. The search is limited to that directory.
+
+To choose a specific ROM or place it in a subfolder, put a UTF-8 file called
+`steamapp.ini` beside the emulator:
+
+```ini
+rom=games/My Game.gbc
+```
+
+Relative paths are resolved from the directory containing `steamapp.ini`.
+A command-line ROM path takes priority. If the config names a missing ROM,
+Steam GB reports the error rather than opening a different game. If there
+is no config and no nearby ROM, it opens the file picker.
+
+`steamapp.ini` selects content. Steamworks' development-only
+`steam_appid.txt` contains the numeric App ID and should stay out of depots.
 
 ## About
 
@@ -99,15 +121,43 @@ If a save already exists, append `--replace-save` to explicitly replace
 its RAM or EEPROM; the app keeps a numbered backup and preserves RTC and MBC6
 flash state.
 
-See [DESIGN.md](DESIGN.md) for architecture and milestones, and
-[docs/REFERENCES.md](docs/REFERENCES.md) for hardware documentation.
-Mapper coverage, research status, and validation strategy are tracked in
-[docs/MAPPER_IMPLEMENTATION_PLAN.md](docs/MAPPER_IMPLEMENTATION_PLAN.md).
-Publishing your own game? Start with the [Golden Path](docs/GOLDEN_PATH.md)
-and the [worked examples](docs/examples/README.md). The
-[technical Steam guide](docs/STEAM_DISTRIBUTION_GUIDE.md) covers App ID setup,
-achievement wiring, and private beta testing.
-PPU timing, rendering phases, and bus integration blockers are tracked in
-[docs/PPU_IMPLEMENTATION_PLAN.md](docs/PPU_IMPLEMENTATION_PLAN.md).
-Local test-ROM downloads and their license/redistribution notes are listed in
-[test-roms/README.md](test-roms/README.md).
+## Documentation
+
+### Bundling and publishing a game
+
+- [Bundling a ROM](#bundling-a-rom) — automatic ROM selection and `steamapp.ini`.
+- [Steam publishing walkthrough](docs/GOLDEN_PATH.md) — from testing your game locally to a Steam beta.
+- [Steam distribution and achievements guide](docs/STEAM_DISTRIBUTION_GUIDE.md) — App IDs, achievement setup, and depot verification.
+- [Worked publishing examples](docs/examples/README.md) — sample achievement rules and local test setup.
+- [Publisher handoff](docs/examples/PUBLISHER_HANDOFF.md) — release checklist and files to share with your developer.
+- [Steamworks integration plan](docs/STEAMWORKS_INTEGRATION_PLAN.md) — SDK integration and per-game release boundaries.
+
+### Emulator development
+
+- [Design and milestones](DESIGN.md) — architecture, scope, and development roadmap.
+- [Cartridge mapper coverage](docs/MAPPER_IMPLEMENTATION_PLAN.md) — supported boards, peripherals, and known limits.
+- [PPU implementation plan](docs/PPU_IMPLEMENTATION_PLAN.md) — rendering, timing, and memory access.
+- [Test ROMs and results](test-roms/README.md) — local test assets, compatibility results, and redistribution terms.
+- [Hardware reference index](docs/REFERENCES.md) — sources used to implement and verify the emulator.
+- [Third-party notices](THIRD_PARTY_NOTICES.md) — licenses for bundled libraries and reference material.
+
+### Pan Docs hardware reference excerpts
+
+- **CPU and bus:** [Instruction set](docs/reference/pandocs/CPU_Instruction_Set.md),
+  [Registers and flags](docs/reference/pandocs/CPU_Registers_and_Flags.md),
+  [Memory map](docs/reference/pandocs/Memory_Map.md),
+  [Interrupts](docs/reference/pandocs/Interrupts.md),
+  [Timers and divider](docs/reference/pandocs/Timer_and_Divider_Registers.md),
+  [Power-up sequence](docs/reference/pandocs/Power_Up_Sequence.md)
+- **Graphics:** [LCD control](docs/reference/pandocs/LCDC.md),
+  [LCD status](docs/reference/pandocs/STAT.md),
+  [Tile data](docs/reference/pandocs/Tile_Data.md),
+  [Tile maps](docs/reference/pandocs/Tile_Maps.md),
+  [OAM DMA](docs/reference/pandocs/OAM_DMA_Transfer.md)
+- **Cartridges:** [Cartridge header](docs/reference/pandocs/The_Cartridge_Header.md),
+  [Memory bank controllers](docs/reference/pandocs/MBCs.md),
+  [MBC1](docs/reference/pandocs/MBC1.md)
+- **Audio, input, and color hardware:** [Audio registers](docs/reference/pandocs/Audio_Registers.md),
+  [Joypad input](docs/reference/pandocs/Joypad_Input.md),
+  [Serial link cable](docs/reference/pandocs/Serial_Data_Transfer_Link_Cable.md),
+  [CGB registers](docs/reference/pandocs/CGB_Registers.md)
